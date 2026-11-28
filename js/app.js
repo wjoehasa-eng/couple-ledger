@@ -6,7 +6,8 @@ import { homeView } from './home.js';
 import { patternView } from './pattern.js';
 import { diagnosisView } from './diagnosis.js';
 import { listView, listBody } from './list.js';
-import { won, man, esc, download, debounce } from './util.js';
+import { getSyncUrl, captureFromLocation, buildSyncLink, pullSync, pushSync, clearSyncUrl } from './sync.js';
+import { KRW, won, man, esc, download, debounce } from './util.js';
 
 const DEFAULT_SCENARIO = { income: 600, fixed: 80, eduUp: 20, reserve: 1500, months: 12 };
 
@@ -23,7 +24,35 @@ const app = {
   recOpen: false,
   scenario: { ...DEFAULT_SCENARIO },
   list: { q: '', subject: '', writer: '', category: '', month: '', sort: 'date', limit: 100 },
+  syncUrl: null,
+  syncOk: false,
+  syncError: null,
+  syncStats: null,
+  syncAt: null,
 };
+
+/* ---------- 동기화 링크 ---------- */
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (e) { return false; }
+}
 
 const TITLES = { home: '우리집 가계부', pattern: '소비 패턴', diagnosis: '재무 진단', list: '내역' };
 
@@ -78,6 +107,13 @@ function render() {
   }
 }
 
+function privacyNote() {
+  if (app.syncUrl) {
+    return '<b>기록은 이 기기와 연결된 링크에만 있어요.</b> 연결된 링크를 아는 사람은 같은 가계부를 볼 수 있으니 링크를 잘 보관해 주세요.';
+  }
+  return '<b>기록은 이 기기 안에만 저장돼요.</b> 서버로 보내지 않고, 앱에는 어떤 개인 기록도 들어 있지 않아요. 백업 파일은 직접 내려받아 보관하세요.';
+}
+
 function onboardingView() {
   return `
   <div class="onb">
@@ -97,7 +133,7 @@ function onboardingView() {
       <div class="pillar"><span class="pillar__ic">2</span><div><b>우리 집 소비를 국가 통계와 비교</b><p>4인 가구 평균과 항목별로 나란히 놓고 봐요.</p></div></div>
       <div class="pillar"><span class="pillar__ic">3</span><div><b>입주·육아 준비 계산까지</b><p>남는 돈과 준비금이 모이는 시점을 계산해요.</p></div></div>
     </div>
-    <p class="privacy-note"><b>기록은 이 기기 안에만 저장돼요.</b> 서버로 보내지 않고, 앱에는 어떤 개인 기록도 들어 있지 않아요. 백업 파일은 직접 내려받아 보관하세요.</p>
+    <p class="privacy-note">${privacyNote()}</p>
   </div>`;
 }
 
@@ -116,7 +152,13 @@ function closeOverlay() {
 }
 
 function openSheet() {
-  if (!app.rows.length) { $('#csvInput').click(); return; }
+  if (!app.rows.length && !app.syncUrl) { $('#csvInput').click(); return; }
+  const syncBlock = app.syncUrl ? `
+        <div class="divider"></div>
+        <p class="sheet__note">연결됨 · 다른 기기에서도 같은 기록을 봐요</p>
+        <button type="button" class="sheet__item" data-action="copy-link"><span class="ic">⧉</span><div><b>이 페이지 링크 복사</b><span>다른 기기에서 열면 자동으로 연결돼요</span></div></button>
+        <button type="button" class="sheet__item" data-action="sync-now"><span class="ic">↻</span><div><b>지금 동기화</b><span>연결된 링크의 새 기록을 받아와요</span></div></button>
+        <button type="button" class="sheet__item sheet__item--danger" data-action="unlink"><span class="ic">−</span><div><b>연결 해제</b><span>이 기기만 따로 쓰기</span></div></button>` : '';
   overlay.innerHTML = `
     <div class="dim" data-close="1">
       <div class="sheet" role="dialog" aria-modal="true" aria-label="데이터 관리">
@@ -124,7 +166,7 @@ function openSheet() {
         <div class="sheet__title">데이터</div>
         <button type="button" class="sheet__item" data-action="import-csv"><span class="ic">↑</span><div><b>CSV 불러오기</b><span>가계부에서 내보낸 파일 여러 개를 한 번에</span></div></button>
         <button type="button" class="sheet__item" data-action="import-json"><span class="ic">↺</span><div><b>백업 복원</b><span>JSON 백업 파일로 되돌리기</span></div></button>
-        <button type="button" class="sheet__item" data-action="export-json"><span class="ic">↓</span><div><b>백업 내보내기</b><span>전체 기록을 JSON 한 파일로</span></div></button>
+        <button type="button" class="sheet__item" data-action="export-json"><span class="ic">↓</span><div><b>백업 내보내기</b><span>전체 기록을 JSON 한 파일로</span></div></button>${syncBlock}
         <button type="button" class="sheet__item sheet__item--danger" data-action="clear"><span class="ic">×</span><div><b>전체 삭제</b><span>이 기기의 기록을 모두 지워요</span></div></button>
         <button type="button" class="sheet__cancel" data-close="1">닫기</button>
       </div>
@@ -147,6 +189,89 @@ function openModal({ title, body, confirmText, danger, onConfirm }) {
   document.body.classList.add('is-locked');
   const btn = $('#modalConfirm');
   if (btn) btn.onclick = () => { closeOverlay(); onConfirm && onConfirm(); };
+}
+
+/* ---------- 동기화 ---------- */
+function renderLoading() {
+  titleEl.textContent = TITLES.home;
+  tabbar.hidden = true;
+  viewEl.innerHTML = `
+  <div class="onb">
+    <div class="onb__hero">
+      <h2 class="onb__title">기록을 받아오는 중</h2>
+      <p class="onb__desc">연결된 링크에서 가계부를 불러오고 있어요.</p>
+    </div>
+  </div>`;
+}
+
+/** 연결된 링크에서 기록을 받아 합친다. quiet면 화면·토스트는 부르는 쪽이 다룬다. */
+async function runSync(opts = {}) {
+  if (!app.syncUrl) return null;
+  app.syncError = null;
+  try {
+    if (app.meta.demo) {
+      await clearTx();
+      app.rows = [];
+      await setMeta({ demo: false });
+      app.meta.demo = false;
+    }
+    const r = await pullSync(app.syncUrl);
+    app.syncOk = true;
+    app.syncStats = r;
+    app.syncAt = new Date().toISOString();
+    if (r.added > 0) {
+      app.rows = await loadAll();
+      app.list.limit = 100;
+      app.tab = 'home';
+    }
+    if (!opts.quiet) {
+      render();
+      if (r.added > 0) toast(`동기화 완료 · ${KRW.format(app.rows.length)}건`, 'ok');
+      else if (r.error) toast(r.error, '');
+      else toast('이미 최신 기록이에요', 'ok');
+    }
+    return r;
+  } catch (e) {
+    app.syncOk = false;
+    app.syncError = (e && e.message) ? e.message : '연결에 실패했어요';
+    if (!opts.quiet) { render(); toast(app.syncError, 'err'); }
+    return null;
+  }
+}
+
+/** 새 기록을 불러온 뒤 연결된 링크로도 보낸다.
+ *  받아오기에 성공한 상태에서만 보낸다 — 다른 기기 기록을 지우지 않기 위해서. */
+async function pushToSync() {
+  if (!app.syncUrl || !app.syncOk || !app.rows.length) return;
+  try {
+    const r = await pushSync(app.syncUrl, app.rows);
+    if (r.ok) app.syncAt = new Date().toISOString();
+  } catch (e) {
+    app.syncError = (e && e.message) ? e.message : '보내지 못했어요';
+  }
+}
+
+async function copySyncLink() {
+  if (!app.syncUrl) return;
+  const ok = await copyText(buildSyncLink(app.syncUrl));
+  toast(ok ? '이 페이지 링크를 복사했어요' : '링크를 복사하지 못했어요', ok ? 'ok' : 'err');
+}
+
+function confirmUnlink() {
+  openModal({
+    title: '연결을 해제할까요?',
+    body: '이 기기에 저장된 기록은 그대로 남고, 다른 기기와 자동으로 맞추는 것만 멈춰요.',
+    confirmText: '연결 해제',
+    danger: true,
+    onConfirm: () => {
+      clearSyncUrl();
+      app.syncUrl = null;
+      app.syncOk = false;
+      app.syncStats = null;
+      render();
+      toast('연결을 해제했어요');
+    },
+  });
 }
 
 /* ---------- import / export ---------- */
@@ -211,6 +336,7 @@ async function importFiles(fileList) {
   if (res.dup) parts.push(`이미 있던 ${res.dup.toLocaleString('ko-KR')}건은 건너뛰었어요`);
   if (skipped) parts.push(`읽지 못한 줄 ${skipped}개`);
   toast(parts.join(' · '), 'ok');
+  pushToSync();
 }
 
 async function exportBackup() {
@@ -335,6 +461,9 @@ document.addEventListener('click', (e) => {
     else if (a === 'clear') confirmClear();
     else if (a === 'demo') loadDemo();
     else if (a === 'sheet') openSheet();
+    else if (a === 'copy-link') copySyncLink();
+    else if (a === 'sync-now') runSync();
+    else if (a === 'unlink') confirmUnlink();
     return;
   }
 
@@ -446,7 +575,24 @@ async function boot() {
   if (meta?.period) app.period = meta.period;
   if (meta?.threshold) app.threshold = meta.threshold;
   if (meta?.scenario) app.scenario = { ...DEFAULT_SCENARIO, ...meta.scenario };
+
+  // #s= 링크로 들어왔거나 전에 연결한 적이 있으면, 첫 화면 전에 먼저 받아온다.
+  const linked = captureFromLocation() || getSyncUrl();
+  if (linked) {
+    app.syncUrl = linked;
+    if (!app.rows.length) renderLoading();
+    await runSync({ quiet: true });
+  }
+
   render();
+
+  if (app.syncUrl) {
+    if (app.syncStats && app.syncStats.added > 0) {
+      toast(`동기화 완료 · ${KRW.format(app.rows.length)}건`, 'ok');
+    } else if (app.syncError && !app.rows.length) {
+      toast(app.syncError, 'err');
+    }
+  }
 
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     const reg = () => navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -457,9 +603,18 @@ async function boot() {
 
 boot();
 
+/* 앱을 켜 둔 채로 #s= 링크를 붙여 넣어도 바로 연결되게 */
+window.addEventListener('hashchange', async () => {
+  const linked = captureFromLocation();
+  if (!linked) return;
+  app.syncUrl = linked;
+  await runSync();
+});
+
 /* 테스트용 — Playwright에서 상태를 읽는다 */
 window.__ledger = {
   state: app,
+  sync: () => ({ url: app.syncUrl, ok: app.syncOk, error: app.syncError, at: app.syncAt, stats: app.syncStats }),
   totals() {
     const total = app.rows.reduce((s, r) => s + r.amount, 0);
     const months = new Set(app.rows.map((r) => r.date.slice(0, 7)));
