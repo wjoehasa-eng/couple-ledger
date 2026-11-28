@@ -1,9 +1,11 @@
 /* 재무진단 — 대한민국 소비지표 비교 + 입주·육아 재무설계 시뮬레이터 */
-import { BENCHMARK, benchmarkCompare, scenarioContext, scenario, monthCount } from './analytics.js';
+import { BENCHMARKS, benchmarkCompare, scenarioContext, scenario, monthCount } from './analytics.js';
 import { won, man, pct, esc, monthLabel } from './util.js';
 
 export function diagnosisView(app) {
-  const cmp = benchmarkCompare(app.rows, 12);
+  const benchKey = app.bench === 'preschool' ? 'preschool' : 'all4';
+  const bench = BENCHMARKS[benchKey];
+  const cmp = benchmarkCompare(app.rows, 12, benchKey);
   const ctx = scenarioContext(app.rows, app.threshold);
   const sim = scenario(app.scenario, ctx);
   const maxBench = Math.max(...cmp.rows.map((r) => Math.max(r.ours, r.std)), 1);
@@ -16,14 +18,18 @@ export function diagnosisView(app) {
       <h2 class="card__title">대한민국 소비지표 비교</h2>
       <span class="tiny muted">최근 12개월</span>
     </div>
+    <div class="seg seg--sm" role="group" aria-label="비교 기준">
+      <button type="button" class="seg__btn ${benchKey === 'all4' ? 'is-active' : ''}" data-bench="all4" aria-pressed="${benchKey === 'all4'}">4인 전체 평균</button>
+      <button type="button" class="seg__btn ${benchKey === 'preschool' ? 'is-active' : ''}" data-bench="preschool" aria-pressed="${benchKey === 'preschool'}">미취학 맞춤</button>
+    </div>
     <div class="result">
-      <div class="result__label">4인 가구 평균 대비</div>
+      <div class="result__label">${bench.short} 대비</div>
       <div class="result__big">${totalRate ? Math.round(totalRate * 100) + '%' : '–'}</div>
-      <div class="result__sub">우리 가계부 월평균 <b>${won(cmp.oursTotal)}</b> · 4인 가구 평균 <b>${won(BENCHMARK.total)}</b></div>
+      <div class="result__sub">우리 가계부 월평균 <b>${won(cmp.oursTotal)}</b> · ${bench.short} <b>${won(bench.total)}</b></div>
     </div>
     <div class="bench-legend" style="margin-top:16px">
       <span><i style="background:#3182F6"></i>우리 가계부 월평균</span>
-      <span><i style="background:#C9D6E4"></i>4인 가구 평균</span>
+      <span><i style="background:#C9D6E4"></i>${bench.short}</span>
     </div>
     <div class="bench-list">
       ${cmp.rows.map((r) => `
@@ -41,7 +47,7 @@ export function diagnosisView(app) {
         </div>`).join('')}
     </div>
 
-    <p class="card__note">${esc(BENCHMARK.source)} 기준이에요. 이 가계부는 부부가 함께 쓰는 생활비만 담고 있어 개인 용돈·보험료·대출 이자는 따로 더해 비교해야 해요. 항목은 카테고리 이름을 기준으로 비슷한 항목끼리 묶었어요.</p>
+    <p class="card__note">${esc(bench.note)} 이 가계부는 부부가 함께 쓰는 생활비만 담고 있어 개인 용돈·보험료·대출 이자는 따로 더해 비교해야 해요. 항목은 카테고리 이름을 기준으로 비슷한 항목끼리 묶었어요.</p>
   </div>
 
   <div class="card">

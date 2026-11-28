@@ -1,7 +1,7 @@
 /* 우리집 가계부 — 앱 껍데기만 캐시합니다.
    사용자가 불러온 기록은 브라우저 저장소(IndexedDB)에 있고, 여기에는 남기지 않습니다.
    #s= 연결 링크는 주소의 해시(#)라 서버로 가지 않고, 동기화 요청은 다른 출처라 여기서 건드리지 않습니다. */
-var CACHE = 'couple-ledger-v1.2.0';
+var CACHE = 'couple-ledger-v1.3.0';
 var ASSETS = [
   './',
   './index.html',

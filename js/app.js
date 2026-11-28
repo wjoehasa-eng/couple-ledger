@@ -11,12 +11,29 @@ import { KRW, won, man, esc, download, debounce } from './util.js';
 
 const DEFAULT_SCENARIO = { income: 600, fixed: 80, eduUp: 20, reserve: 1500, months: 12 };
 
+/* 화면 선택 취향은 이 기기의 localStorage에만 남긴다 (기록이 아니라 보기 설정) */
+const LS_BENCH = 'couple_ledger_bench_v1';
+const LS_CAT = 'couple_ledger_catmode_v1';
+
+function readChoice(key, fallback, allowed) {
+  try {
+    const v = localStorage.getItem(key);
+    return allowed.includes(v) ? v : fallback;
+  } catch (e) { return fallback; }
+}
+
+function writeChoice(key, value) {
+  try { localStorage.setItem(key, value); } catch (e) {}
+}
+
 const app = {
   rows: [],
   meta: {},
   tab: 'home',
   period: 'ALL',
   threshold: 400000,
+  bench: readChoice(LS_BENCH, 'all4', ['all4', 'preschool']),
+  catMode: readChoice(LS_CAT, 'raw', ['raw', 'clean']),
   thrOpen: false,
   chartMonth: null,
   openCat: null,
@@ -440,6 +457,23 @@ document.addEventListener('click', (e) => {
   if (catBtn) {
     const name = catBtn.dataset.cat;
     app.openCat = app.openCat === name ? null : name;
+    render();
+    return;
+  }
+
+  const benchBtn = e.target.closest('[data-bench]');
+  if (benchBtn) {
+    app.bench = benchBtn.dataset.bench === 'preschool' ? 'preschool' : 'all4';
+    writeChoice(LS_BENCH, app.bench);
+    render();
+    return;
+  }
+
+  const catModeBtn = e.target.closest('[data-catmode]');
+  if (catModeBtn) {
+    app.catMode = catModeBtn.dataset.catmode === 'clean' ? 'clean' : 'raw';
+    writeChoice(LS_CAT, app.catMode);
+    app.openCat = null;
     render();
     return;
   }

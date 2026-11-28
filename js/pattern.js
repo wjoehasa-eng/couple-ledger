@@ -11,7 +11,8 @@ export function patternView(app) {
   const range = filterRange(rows, from, to);
   const s = summarize(range);
   const months = s.months || 1;
-  const allCats = categoryStats(range, months);
+  const catMode = app.catMode === 'clean' ? 'clean' : 'raw';
+  const allCats = categoryStats(range, months, { mode: catMode, from, to });
   const cats = app.catAll ? allCats : allCats.slice(0, 10);
   const yoy = yoyStats(rows);
   const wd = weekdayStats(range);
@@ -36,6 +37,11 @@ export function patternView(app) {
       <h2 class="card__title">카테고리 순위</h2>
       <span class="tiny muted">탭하면 자세히</span>
     </div>
+    <div class="seg seg--sm" role="group" aria-label="분류 방식">
+      <button type="button" class="seg__btn ${catMode === 'raw' ? 'is-active' : ''}" data-catmode="raw" aria-pressed="${catMode === 'raw'}">원본 분류</button>
+      <button type="button" class="seg__btn ${catMode === 'clean' ? 'is-active' : ''}" data-catmode="clean" aria-pressed="${catMode === 'clean'}">피클 정리</button>
+    </div>
+    ${catMode === 'clean' ? `<p class="cat-mode-note">원본 카테고리 ${new Set(range.map((r) => r.category)).size}개를 9개 생활 그룹으로 묶었어요. 저장된 기록은 바뀌지 않아요.</p>` : ''}
     <div class="cat-list">
       ${cats.map((c, i) => {
         const open = app.openCat === c.name;
@@ -55,10 +61,10 @@ export function patternView(app) {
           <div class="cat__panel">
             <h4>많이 쓴 메모</h4>
             ${c.memos.map((m) => `<div class="mini-row"><span class="mm">${esc(m.memo)}</span><b>${won(m.total)}</b></div>`).join('') || '<div class="tiny muted">메모가 없어요</div>'}
-            <div class="spark" aria-hidden="true">
-              ${c.trend.map((v) => `<span style="height:${Math.max(3, (v / Math.max(1, ...c.trend)) * 100).toFixed(1)}%"></span>`).join('')}
+            <div class="spark" aria-hidden="true" style="gap:${c.trendMonths > 20 ? 2 : 3}px">
+              ${c.trend.map((v) => `<span title="${v ? man(v) : '0원'}" style="height:${Math.max(3, (v / Math.max(1, ...c.trend)) * 100).toFixed(1)}%"></span>`).join('')}
             </div>
-            <div class="tiny muted" style="margin-top:6px">최근 ${c.trend.length}개월 흐름</div>
+            <div class="tiny muted" style="margin-top:6px">${c.trendFrom ? `${monthLabel(c.trendFrom)} – ${monthLabel(c.trendTo)} · ${c.trendMonths}개월 흐름` : '흐름 없음'}</div>
           </div>` : ''}
         </div>`;
       }).join('')}
