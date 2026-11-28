@@ -1,0 +1,175 @@
+/* 패턴 — 카테고리 순위, 연도별 변화, 요일·월중, 반복 지출 */
+import { PERIODS, dataBounds, periodRange, filterRange, summarize, categoryStats, yoyStats, weekdayStats, monthPartStats, recurringStats } from './analytics.js';
+import { KRW, won, man, pct, esc, monthLabel, monthLabelKo, colorAt } from './util.js';
+
+const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+
+export function patternView(app) {
+  const rows = app.rows;
+  const bounds = dataBounds(rows);
+  const { from, to } = periodRange(app.period, bounds);
+  const range = filterRange(rows, from, to);
+  const s = summarize(range);
+  const months = s.months || 1;
+  const allCats = categoryStats(range, months);
+  const cats = app.catAll ? allCats : allCats.slice(0, 10);
+  const yoy = yoyStats(rows);
+  const wd = weekdayStats(range);
+  const mp = monthPartStats(range);
+  const rec = recurringStats(rows);
+  const maxCat = Math.max(1, cats[0] ? cats[0].total : 1);
+  const maxWd = Math.max(1, ...wd.avg);
+  const recShown = app.recOpen ? rec : rec.slice(0, 8);
+  const totalShare = s.total || 1;
+
+  return `
+<section class="screen">
+  <div class="periodbar">
+    <div class="seg" role="tablist" aria-label="조회 기간">
+      ${PERIODS.map((p) => `<button type="button" class="seg__btn ${app.period === p.id ? 'is-active' : ''}" data-period="${p.id}" role="tab" aria-selected="${app.period === p.id}">${p.label}</button>`).join('')}
+    </div>
+    <p class="periodbar__meta">${from ? `${monthLabel(from)} – ${monthLabel(to)} · ${months}개월` : '기록 없음'}</p>
+  </div>
+
+  <div class="card">
+    <div class="card__head">
+      <h2 class="card__title">카테고리 순위</h2>
+      <span class="tiny muted">탭하면 자세히</span>
+    </div>
+    <div class="cat-list">
+      ${cats.map((c, i) => {
+        const open = app.openCat === c.name;
+        return `
+        <div class="cat-item">
+          <button type="button" class="cat" data-cat="${esc(c.name)}" aria-expanded="${open}">
+            <div class="cat__top">
+              <span class="cat__rank">${i + 1}</span>
+              <span class="cat__name">${esc(c.name)}</span>
+              <span class="cat__amt">${won(c.total)}</span>
+              <span class="cat__share">${pct(c.share, 1)}</span>
+            </div>
+            <div class="cat__bar"><span style="width:${Math.max(2, (c.total / maxCat) * 100).toFixed(1)}%;background:${colorAt(i)}"></span></div>
+            <div class="cat__sub">월 ${man(c.monthlyAvg)} · ${KRW.format(c.count)}건</div>
+          </button>
+          ${open ? `
+          <div class="cat__panel">
+            <h4>많이 쓴 메모</h4>
+            ${c.memos.map((m) => `<div class="mini-row"><span class="mm">${esc(m.memo)}</span><b>${won(m.total)}</b></div>`).join('') || '<div class="tiny muted">메모가 없어요</div>'}
+            <div class="spark" aria-hidden="true">
+              ${c.trend.map((v) => `<span style="height:${Math.max(3, (v / Math.max(1, ...c.trend)) * 100).toFixed(1)}%"></span>`).join('')}
+            </div>
+            <div class="tiny muted" style="margin-top:6px">최근 ${c.trend.length}개월 흐름</div>
+          </div>` : ''}
+        </div>`;
+      }).join('')}
+    </div>
+    ${allCats.length ? '' : '<p class="tiny muted">이 기간에는 기록이 없어요.</p>'}
+    ${allCats.length > 10 ? `<button type="button" class="more-btn" data-act="cat-more">${app.catAll ? '접기' : `카테고리 ${allCats.length}개 모두 보기`}</button>` : ''}
+  </div>
+
+  ${yoy ? `
+  <div class="card">
+    <div class="card__head">
+      <h2 class="card__title">연도별 변화</h2>
+      <span class="tiny muted">${yoy.prevYear} → ${yoy.nowYear}</span>
+    </div>
+    <div class="yoy">
+      ${[...yoy.rising.map((c) => ({ ...c, dir: 'up' })), ...yoy.falling.map((c) => ({ ...c, dir: 'down' }))].map((c) => {
+        const max = Math.max(c.prevMonthly, c.nowMonthly, 1);
+        return `
+        <div class="yoy__row">
+          <div class="yoy__head">
+            <span class="yoy__name">${esc(c.name)}</span>
+            <span class="yoy__badge ${c.dir}">${c.isNew ? '신규' : `${c.growth >= 0 ? '+' : ''}${Math.round(c.growth * 100)}%`}</span>
+            <span class="yoy__vals">${c.isNew ? `올해 월 ${man(c.nowMonthly)}부터` : `월 ${man(c.prevMonthly)} → ${man(c.nowMonthly)}`}</span>
+          </div>
+          <div class="yoy__bars">
+            <div class="yoy__bar yoy__bar--prev"><span style="width:${(c.prevMonthly / max) * 100}%"></span></div>
+            <div class="yoy__bar yoy__bar--now"><span style="width:${(c.nowMonthly / max) * 100}%"></span></div>
+          </div>
+        </div>`;
+      }).join('') || '<p class="tiny muted">비교할 만한 변화가 아직 없어요.</p>'}
+    </div>
+    <div class="yoy__legend">
+      <span><i class="dot" style="background:#C9D6E4;display:inline-block;margin-right:5px"></i>${yoy.prevYear} 월평균</span>
+      <span><i class="dot" style="background:#3182F6;display:inline-block;margin-right:5px"></i>${yoy.nowYear} 월평균</span>
+    </div>
+    <p class="card__note">연도별 월평균으로 비교해요. ${yoy.nowYear}년은 ${yoy.nowMonths}개월치라 전체 12개월과 금액이 다를 수 있어요. 전체 지출은 월 ${man(yoy.prevTotalAvg)} → ${man(yoy.nowTotalAvg)}로 바뀌었어요.</p>
+  </div>` : ''}
+
+  <div class="card">
+    <div class="card__head">
+      <h2 class="card__title">요일별 소비</h2>
+      <span class="tiny muted">하루 평균</span>
+    </div>
+    <div class="wd">
+      ${wd.avg.map((v, i) => `
+        <div class="wd__col ${i === 0 || i === 6 ? 'is-weekend' : ''} ${v === maxWd ? 'is-max' : ''}">
+          <span class="wd__bar" style="height:${Math.max(3, (v / maxWd) * 100).toFixed(1)}%"></span>
+          <span class="wd__lb">${DOW[i]}</span>
+        </div>`).join('')}
+    </div>
+    <div class="split-row">
+      <div>
+        <span class="k">평일 하루</span>
+        <b>${man(wd.weekdayAvg)}</b>
+        <div class="s">전체의 ${pct(wd.weekdayShare, 1)}</div>
+      </div>
+      <div>
+        <span class="k">주말 하루</span>
+        <b>${man(wd.weekendAvg)}</b>
+        <div class="s">전체의 ${pct(wd.weekendShare, 1)}</div>
+      </div>
+    </div>
+    <p class="card__note">기록이 있는 날만 세어 하루 평균을 냈어요.</p>
+  </div>
+
+  <div class="card">
+    <div class="card__head">
+      <h2 class="card__title">월중 소비</h2>
+      <span class="tiny muted">초·중·말</span>
+    </div>
+    <div class="stackbar stackbar--tall">
+      ${mp.parts.map((p, i) => `<span class="stackbar__seg" style="width:${(p.share * 100).toFixed(1)}%;background:${['#4FB0FF', '#3182F6', '#1B64DA'][i]}"></span>`).join('')}
+    </div>
+    <div class="parts">
+      ${mp.parts.map((p, i) => `
+        <div class="part-row">
+          <span class="n">${['초', '중', '말'][i]}</span>
+          <span class="bar"><span style="width:${(p.share * 100).toFixed(1)}%;background:${['#4FB0FF', '#3182F6', '#1B64DA'][i]}"></span></span>
+          <span class="v">${pct(p.share, 0)} · ${man(p.total)}</span>
+        </div>`).join('')}
+    </div>
+    <p class="card__note">${partInsight(mp)}</p>
+  </div>
+
+  <div class="card">
+    <div class="card__head">
+      <h2 class="card__title">반복 지출</h2>
+      <span class="tiny muted">3개월 이상 반복</span>
+    </div>
+    <div class="rec">
+      ${recShown.map((r) => `
+        <div class="rec__row">
+          <div class="rec__main">
+            <div class="rec__memo">${esc(r.memo)}</div>
+            <div class="rec__meta">${esc(r.category)} · ${r.months}개월 중 ${r.count}회 · 최근 ${monthLabelKo(r.last.slice(0, 7))}</div>
+          </div>
+          <div class="rec__amt">
+            <b>월 ${man(r.monthlyAvg)}</b>
+            <span><span class="badge ${r.label === '매월' ? '' : 'badge--gray'}">${r.label}</span></span>
+          </div>
+        </div>`).join('') || '<p class="tiny muted">반복되는 지출을 찾지 못했어요.</p>'}
+    </div>
+    ${rec.length > 8 ? `<button type="button" class="more-btn" data-act="rec-more">${app.recOpen ? '접기' : `전체 ${rec.length}개 보기`}</button>` : ''}
+    <p class="card__note">같은 메모가 여러 달에 걸쳐 나온 항목을 묶었어요. 월 금액은 처음~마지막 달 기준으로 나눈 값이에요.</p>
+  </div>
+</section>`;
+}
+
+function partInsight(mp) {
+  const [a, b, c] = mp.parts;
+  const max = [a, b, c].reduce((m, p) => (p.share > m.share ? p : m), a);
+  const name = max === a ? '초순' : max === b ? '중순' : '말순';
+  return `${name}에 가장 많이 써요. 전체의 ${pct(max.share, 0)}예요.`;
+}
