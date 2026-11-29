@@ -307,6 +307,8 @@ function rowsFrom_(rows, single) {
   if (typeof list === 'string') {
     try { list = JSON.parse(list); } catch (e) { list = null; }
   }
+  /* 한 건짜리 객체가 바로 온 경우도 행 목록으로 받는다 */
+  if (list && !Array.isArray(list) && typeof list === 'object') list = [list];
   if ((!list || !list.length) && single) {
     if (typeof single === 'string') { try { single = JSON.parse(single); } catch (e) { single = null; } }
     list = single ? [single] : [];
