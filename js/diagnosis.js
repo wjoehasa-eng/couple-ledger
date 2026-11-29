@@ -125,7 +125,7 @@ function balanceCard(app, mb) {
     </div>
 
     <div class="result ${mb.left < 0 ? 'result--warn' : ''}">
-      <div class="result__label">지출 후 남는 돈${estimated ? ' (추정)' : ''}</div>
+      <div class="result__label">지출 후 ${mb.left < 0 ? '모자란 돈' : '남는 돈'}${estimated ? ' (추정)' : ''}</div>
       <div class="result__big ${mb.left < 0 ? 'is-neg' : ''}" id="mi-left">${won(Math.abs(mb.left))}</div>
       <div class="result__sub">${balanceSub(mb, estimated)}</div>
     </div>
@@ -175,10 +175,9 @@ function balanceSub(mb, estimated) {
   if (mb.left < 0) {
     return `이 달은 지출이 소득보다 <b>${won(-mb.left)}</b> 많아요.`;
   }
-  const mine = estimated
-    ? `최근 입력값 ${man(mb.fallback)}을 소득으로 놓고 계산했어요.`
-    : `소득 ${won(mb.incomeMan * 10000)}에서 지출 ${won(mb.spent)}을 뺀 금액이에요.`;
-  return mine;
+  return estimated
+    ? '이 달 소득을 아직 안 넣어 최근 금액으로 계산했어요.'
+    : '입력한 소득에서 이 달 지출을 뺀 금액이에요.';
 }
 
 function diffBadge(r) {
