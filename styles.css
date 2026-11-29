@@ -661,6 +661,12 @@ input[type="range"]::-moz-range-thumb {
 }
 .secret-row .x:active { background: #EEF1F4; }
 .secret-empty { font-size: 12.5px; color: var(--muted); padding: 6px 4px 0; line-height: 1.5; }
+/* 내역에서 잠금 항목은 주체·입력자 대신 한 단어로 표시 */
+.tx__secret {
+  display: inline-block; padding: 1px 6px; border-radius: 6px;
+  background: var(--blue-weak); color: var(--blue-deep);
+  font-size: 10.5px; font-weight: 700; vertical-align: 1px;
+}
 .modal {
   width: calc(100% - 40px); max-width: 360px; background: #fff; border-radius: 22px;
   padding: 24px 20px 18px; margin: auto;

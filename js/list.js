@@ -79,7 +79,9 @@ function txRow(r) {
     <div class="tx__icon" style="background:${c}1A;color:${c}">${esc(r.category.slice(0, 1))}</div>
     <div class="tx__main">
       <div class="tx__memo">${esc(r.memo)}</div>
-      <div class="tx__meta">${esc(r.category)} · ${esc(r.subject)} · ${esc(r.writer || '미지정')}</div>
+      <div class="tx__meta">${r.secret
+        ? `${esc(r.category)} · <span class="tx__secret">잠금 항목</span>`
+        : `${esc(r.category)} · ${esc(r.subject)} · ${esc(r.writer || '미지정')}`}</div>
     </div>
     <div class="tx__amt ${isIncome ? 'tx__amt--in' : ''}">${isIncome ? '+' : ''}${won(r.amount)}</div>
   </div>`;
@@ -88,7 +90,7 @@ function txRow(r) {
 export function listView(app) {
   const months = [...new Set(app.rows.map((r) => r.date.slice(0, 7)))].sort().reverse();
   const cats = [...new Set(app.rows.map((r) => r.category))].sort((a, b) => a.localeCompare(b, 'ko'));
-  const subjects = [...new Set(app.rows.map((r) => r.subject))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const subjects = [...new Set(app.rows.map((r) => r.subject).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const writers = [...new Set(app.rows.map((r) => r.writer).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const f = app.list;
   const total = app.rows.length;
