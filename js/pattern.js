@@ -17,7 +17,7 @@ export function patternView(app) {
   const yoy = yoyStats(rows);
   const wd = weekdayStats(range);
   const mp = monthPartStats(range);
-  const rec = recurringStats(rows);
+  const rec = recurringStats(rows, catMode);
   const maxCat = Math.max(1, cats[0] ? cats[0].total : 1);
   const maxWd = Math.max(1, ...wd.avg);
   const recShown = app.recOpen ? rec : rec.slice(0, 8);
@@ -152,25 +152,53 @@ export function patternView(app) {
   <div class="card">
     <div class="card__head">
       <h2 class="card__title">반복 지출</h2>
-      <span class="tiny muted">3개월 이상 반복</span>
+      <span class="tiny muted">${catMode === 'clean' ? '브랜드·품목으로 묶음' : '3개월 이상 반복'}</span>
     </div>
     <div class="rec">
-      ${recShown.map((r) => `
-        <div class="rec__row">
-          <div class="rec__main">
-            <div class="rec__memo">${esc(r.memo)}</div>
-            <div class="rec__meta">${esc(r.category)} · ${r.months}개월 중 ${r.count}회 · 최근 ${monthLabelKo(r.last.slice(0, 7))}</div>
-          </div>
-          <div class="rec__amt">
-            <b>월 ${man(r.monthlyAvg)}</b>
-            <span><span class="badge ${r.label === '매월' ? '' : 'badge--gray'}">${r.label}</span></span>
-          </div>
-        </div>`).join('') || '<p class="tiny muted">반복되는 지출을 찾지 못했어요.</p>'}
+      ${recShown.map((r) => recRow(r, app, catMode)).join('') || '<p class="tiny muted">반복되는 지출을 찾지 못했어요.</p>'}
     </div>
     ${rec.length > 8 ? `<button type="button" class="more-btn" data-act="rec-more">${app.recOpen ? '접기' : `전체 ${rec.length}개 보기`}</button>` : ''}
-    <p class="card__note">같은 메모가 여러 달에 걸쳐 나온 항목을 묶었어요. 월 금액은 처음~마지막 달 기준으로 나눈 값이에요.</p>
+    <p class="card__note">${catMode === 'clean'
+      ? '같은 브랜드·품목은 하나로 합쳐서 총액을 보여 줘요. 항목을 누르면 안에 들어간 원래 메모와 건수·금액을 그대로 볼 수 있어요. 월 금액은 처음~마지막 달 기준으로 나눈 값이에요.'
+      : '같은 메모가 여러 달에 걸쳐 나온 항목을 묶었어요. 월 금액은 처음~마지막 달 기준으로 나눈 값이에요.'}</p>
   </div>
 </section>`;
+}
+
+/** 반복 지출 한 줄 — 피클 정리에서는 누르면 원래 메모가 펼쳐진다 */
+function recRow(r, app, catMode) {
+  const body = `
+    <div class="rec__main">
+      <div class="rec__memo-row">
+        <span class="rec__memo">${esc(r.memo)}</span>
+        ${catMode === 'clean' ? `<span class="rec__fold" aria-hidden="true">${app.openRec === r.key ? '▴' : '▾'}</span>` : ''}
+      </div>
+      <div class="rec__meta">${esc(r.category)} · ${r.months}개월 중 ${r.count}회 · 최근 ${monthLabelKo(r.last.slice(0, 7))}</div>
+    </div>
+    <div class="rec__amt">
+      <b>월 ${man(r.monthlyAvg)}</b>
+      <span><span class="badge ${r.label === '매월' ? '' : 'badge--gray'}">${r.label}</span></span>
+    </div>`;
+
+  if (catMode !== 'clean') return `<div class="rec__row">${body}</div>`;
+
+  const open = app.openRec === r.key;
+  const many = r.children.length > 10;
+  return `
+  <div class="rec-item ${open ? 'is-open' : ''}">
+    <button type="button" class="rec__row rec__row--btn" data-act="rec-item" data-reckey="${esc(r.key)}" aria-expanded="${open}">${body}</button>
+    ${open ? `
+    <div class="rec__panel ${many ? 'rec__panel--scroll' : ''}">
+      <div class="rec__panel-head">원래 적힌 메모 <span>${r.children.length}가지 · 금액 큰 순</span></div>
+      ${r.children.map((c) => `
+        <div class="rec__kid">
+          <span class="mm">${esc(c.memo)}</span>
+          <span class="ct">${c.count}회</span>
+          <b>${won(c.total)}</b>
+        </div>`).join('')}
+    </div>
+    ${many ? '<p class="rec__more-hint">메모 칸을 위아래로 넘기면 더 볼 수 있어요</p>' : ''}` : ''}
+  </div>`;
 }
 
 function partInsight(mp) {

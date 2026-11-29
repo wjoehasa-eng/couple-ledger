@@ -280,12 +280,30 @@ input[type="range"]::-moz-range-thumb {
 .rec__row:first-child { border-top: 0; padding-top: 0; }
 .rec__main { min-width: 0; flex: 1; }
 .rec__memo { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rec__meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rec__meta { font-size: 12px; color: var(--muted); margin-top: 2px; word-break: keep-all; }
 .rec__amt { text-align: right; flex: 0 0 auto; }
-.rec__amt b { font-size: 14px; letter-spacing: -0.02em; }
+.rec__amt b { font-size: 14px; letter-spacing: -0.02em; white-space: nowrap; }
 .rec__amt span { display: block; font-size: 11.5px; color: var(--muted); }
 .badge { font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: var(--blue-weak); color: var(--blue-deep); }
 .badge--gray { background: #F2F4F6; color: var(--muted); }
+/* 반복 지출 — 누르면 원래 메모 펼침 */
+.rec-item { border-top: 1px solid var(--line-weak); }
+.rec-item:first-child { border-top: 0; }
+.rec-item > .rec__row { border-top: 0; width: 100%; text-align: left; }
+.rec-item:first-child > .rec__row { padding-top: 0; }
+.rec__row--btn { width: 100%; text-align: left; }
+.rec__memo-row { display: flex; align-items: center; gap: 4px; }
+.rec__memo-row .rec__memo { flex: 1; min-width: 0; }
+.rec__fold { font-size: 10px; color: var(--muted-2); flex: 0 0 auto; }
+.rec__panel { margin: 0 0 12px; background: #F7F8FA; border-radius: 12px; padding: 10px 12px; }
+.rec__panel--scroll { max-height: 300px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.rec__panel-head { font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+.rec__panel-head span { font-weight: 500; color: var(--muted-2); margin-left: 4px; }
+.rec__kid { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; padding: 3px 0; }
+.rec__kid .mm { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec__kid .ct { flex: 0 0 auto; font-size: 11px; color: var(--muted); }
+.rec__kid b { flex: 0 0 auto; font-size: 12.5px; }
+.rec__more-hint { font-size: 11px; color: var(--muted-2); margin: -6px 0 10px 4px; }
 .more-btn {
   width: 100%; height: 42px; border-radius: 12px; background: #F7F8FA;
   font-size: 13.5px; font-weight: 600; color: var(--ink-2); margin-top: 12px;
@@ -307,6 +325,21 @@ input[type="range"]::-moz-range-thumb {
 .bench__std { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
 .bench-legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .bench-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+.head-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.link-btn--strong { color: var(--blue); font-weight: 700; }
+.bench__std--edit { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.bench__std--edit span { font-size: 11.5px; color: var(--muted); }
+.bench__std--edit input {
+  width: 62px; text-align: right; border: 0; background: #F2F4F6; border-radius: 8px;
+  padding: 5px 8px; font-size: 13px; font-weight: 700; outline: none;
+  font-variant-numeric: tabular-nums;
+}
+.bench__std--edit input:focus { background: var(--blue-weak); color: var(--blue-deep); }
+.mini-reset {
+  margin-left: auto; font-size: 11px; font-weight: 600; color: var(--muted);
+  padding: 4px 8px; border-radius: 8px; background: #F7F8FA;
+}
+.mini-reset:active { background: #EEF1F4; }
 
 /* ---------- simulator ---------- */
 .fields { display: flex; flex-direction: column; gap: 10px; }
@@ -322,7 +355,10 @@ input[type="range"]::-moz-range-thumb {
   font-variant-numeric: tabular-nums; outline: none;
 }
 .field input:focus { color: var(--blue-deep); }
+.field input.field__month { width: 132px; font-size: 14px; }
 .field .unit { font-size: 13px; color: var(--muted); font-weight: 600; }
+.field-hint { font-size: 12px; color: var(--muted); margin: 8px 2px 0; }
+.field-hint b { color: var(--ink-2); }
 .result {
   margin-top: 14px; background: var(--blue-weak); border-radius: 16px; padding: 16px;
 }

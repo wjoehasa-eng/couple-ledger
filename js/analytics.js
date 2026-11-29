@@ -342,52 +342,157 @@ export function monthPartStats(rows) {
   return { parts, total };
 }
 
-export function recurringStats(rows) {
-  const map = new Map();
+/* ---------- 반복 지출 스마트 묶기 규칙 ----------
+   메모에 적힌 일반적인 상호·품목 단어만 보고 묶는다.
+   특정 인물·동네·지점 이름은 규칙에 쓰지 않고, 저장된 원본 메모는 그대로 보여 준다. */
+const RE_MED = /병원|약국|의원|내과|소아과|치과|이비인후과|피부과|안과|한의원|진료|처방|약값/;
+
+const BRAND_RULES = [
+  // 편의점 (이마트24도 편의점으로 먼저 잡는다)
+  { label: '편의점', test: (s) => /편의점|GS\s*25|지에스\s*25|세븐일레븐|7\s*-?\s*eleven|이마트\s*24|(^|[^a-z])cu([^a-z]|$)/i.test(s) },
+  { label: '반찬', test: (s) => /반찬|도시곳간/.test(s) },
+  // 카페는 구체 브랜드를 먼저, 마지막에 일반 '커피'
+  { label: '빽다방', test: (s) => /빽다방/.test(s) },
+  { label: '스타벅스', test: (s) => /스타벅스|스벅/.test(s) },
+  { label: '투썸', test: (s) => /투썸/.test(s) },
+  { label: '메가커피', test: (s) => /메가\s*커피|메가엠지씨|메가\s*mgc/i.test(s) },
+  { label: '컴포즈', test: (s) => /컴포즈/.test(s) },
+  { label: '커피', test: (s) => /커피/.test(s) },
+  // 품목은 판매처보다 먼저 (피자·치킨은 어디서 사든 한 묶음)
+  { label: '피자', test: (s) => /피자/.test(s) },
+  { label: '치킨', test: (s) => /치킨|통닭|교촌|bbq|bhc/i.test(s) },
+  { label: '김밥', test: (s) => /김밥/.test(s) },
+  { label: '빵·베이커리', test: (s) => /파리바게트|파리바게뜨|뚜레쥬르|빵/.test(s) },
+  { label: '아이스크림', test: (s) => /베스킨|배스킨|아이스크림/.test(s) },
+  { label: '기저귀', test: (s) => /기저귀|팸퍼스|하기스/.test(s) },
+  { label: '마켓컬리', test: (s) => /마켓컬리|컬리/.test(s) },
+  // 마트 이름은 '오케이마트'가 '이마트'보다 먼저 (오케이마트에 '이마트'가 들어 있음)
+  { label: '오케이마트', test: (s) => /오케이\s*마트|오캐이|오케이|(^|[^a-z])ok\s*마트/i.test(s) },
+  { label: '이마트', test: (s) => /이마트|트레이더스/.test(s) },
+  { label: '쿠팡', test: (s) => /쿠팡/.test(s) },
+  { label: '한살림', test: (s) => /한살림/.test(s) },
+  {
+    label: '병원·약국',
+    test: (s, cat) => RE_MED.test(s)
+      || (/약/.test(s) && !/계약|예약|약속/.test(s) && (cat === '건강' || /^(약|약값|약 사|약구매)$/.test(s.trim()))),
+  },
+  { label: '주유', test: (s) => /주유/.test(s) },
+  { label: '주차', test: (s) => /주차/.test(s) },
+  { label: '관리비', test: (s) => /관리비/.test(s) },
+  { label: '미용·이발', test: (s) => /머리|미용실|이발|커트|펌|헤어/.test(s) },
+  { label: '통신·요금', test: (s) => /핸드폰|휴대폰|통신비|요금제|인터넷\s*요금/.test(s) },
+];
+
+/** 메모 한 줄에서 브랜드·품목 뿌리를 찾는다. 없으면 null. */
+export function brandRoot(memo, category) {
+  const s = String(memo == null ? '' : memo);
+  if (!s.trim()) return null;
+  for (const rule of BRAND_RULES) {
+    if (rule.test(s, category)) return rule.label;
+  }
+  return null;
+}
+
+/** 메모 묶음에서 가장 많이 쓴 표기 */
+function topVariant(variants) {
+  let memo = '';
+  let best = -1;
+  for (const [m, c] of variants) {
+    if (c > best) { best = c; memo = m; }
+  }
+  return memo;
+}
+
+/**
+ * 반복 지출 (3개월 이상 반복).
+ * mode = 'clean'(피클 정리)이면 같은 브랜드·품목끼리 합치고,
+ * children 에 원래 적힌 메모와 건수·금액을 그대로 남긴다.
+ * mode = 'raw'(원본 분류)이면 예전처럼 메모별로만 센다.
+ */
+export function recurringStats(rows, mode = 'raw') {
+  const clusters = new Map();
   for (const r of rows) {
     const k = normMemo(r.memo);
     if (k.length < 2) continue;
-    if (!map.has(k)) {
-      map.set(k, {
+    if (!clusters.has(k)) {
+      clusters.set(k, {
         key: k,
-        memo: r.memo,
-        category: r.category,
+        variants: new Map(),
+        variantTotals: new Map(),
         months: new Set(),
         count: 0,
         total: 0,
-        amounts: [],
-        memoCounts: new Map(),
         first: r.date,
         last: r.date,
+        category: r.category,
       });
     }
-    const g = map.get(k);
+    const g = clusters.get(k);
+    const raw = String(r.memo == null ? '' : r.memo).trim();
     g.months.add(r.date.slice(0, 7));
     g.count += 1;
     g.total += r.amount;
-    g.amounts.push(r.amount);
-    g.memoCounts.set(r.memo, (g.memoCounts.get(r.memo) || 0) + 1);
+    g.variants.set(raw, (g.variants.get(raw) || 0) + 1);
+    g.variantTotals.set(raw, (g.variantTotals.get(raw) || 0) + r.amount);
     if (r.date < g.first) g.first = r.date;
     if (r.date > g.last) {
       g.last = r.date;
       g.category = r.category;
     }
   }
+
+  // 메모 묶음을 (피클 정리에서는 브랜드·품목 뿌리로) 다시 합친다
+  const groups = new Map();
+  for (const [key, c] of clusters) {
+    const root = mode === 'clean' ? brandRoot(topVariant(c.variants), c.category) : null;
+    const gkey = root ? 'b:' + root : 'm:' + key;
+    if (!groups.has(gkey)) {
+      groups.set(gkey, {
+        key: gkey,
+        memo: root || topVariant(c.variants),
+        merged: !!root,
+        memos: new Map(),
+        memoTotals: new Map(),
+        months: new Set(),
+        count: 0,
+        total: 0,
+        first: c.first,
+        last: c.last,
+        category: c.category,
+        parts: 0,
+      });
+    }
+    const g = groups.get(gkey);
+    g.parts += 1;
+    g.count += c.count;
+    g.total += c.total;
+    for (const m of c.months) g.months.add(m);
+    if (c.first < g.first) g.first = c.first;
+    if (c.last > g.last) {
+      g.last = c.last;
+      g.category = c.category;
+    }
+    for (const [m, n] of c.variants) g.memos.set(m, (g.memos.get(m) || 0) + n);
+    for (const [m, v] of c.variantTotals) g.memoTotals.set(m, (g.memoTotals.get(m) || 0) + v);
+  }
+
   const out = [];
-  for (const g of map.values()) {
+  for (const g of groups.values()) {
     if (g.months.size < 3) continue;
     const firstM = g.first.slice(0, 7);
     const lastM = g.last.slice(0, 7);
     const span = monthsBetween(firstM, lastM) + 1;
     if (span < 3) continue;
     const ratio = g.months.size / span;
-    let memo = g.memo;
-    let best = -1;
-    for (const [m, c] of g.memoCounts) {
-      if (c > best) { best = c; memo = m; }
-    }
+    const children = [...g.memos.entries()]
+      .map(([memo, count]) => ({ memo, count, total: g.memoTotals.get(memo) || 0 }))
+      .sort((a, b) => b.total - a.total);
     out.push({
-      memo,
+      key: g.key,
+      memo: g.memo,
+      merged: g.merged,
+      parts: g.parts,
+      children,
       category: g.category,
       months: g.months.size,
       span,
@@ -428,10 +533,10 @@ export const BENCHMARKS = {
   },
   preschool: {
     id: 'preschool',
-    label: '미취학 맞춤',
-    short: '미취학 두 아이 가정',
-    source: '미취학 두 자녀 가정 현실 기준(앱 자체 추정)',
-    note: '미취학 두 자녀 가정의 현실 지출을 반영한 앱 자체 기준이에요. 4인 가구 평균(484만 원)에서 교육·정보통신·외식 비중을 낮추고 식료품·보건은 비슷하게 잡아 370만 원으로 맞췄어요.',
+    label: '내 목표 기준',
+    short: '내 목표 기준',
+    source: '직접 고칠 수 있는 목표 기준(앱 기본값)',
+    note: '항목별 목표 금액을 직접 고칠 수 있는 기준이에요. 기본값은 미취학 두 자녀 가정을 참고한 앱 제안값(월 370만 원)이고, 오른쪽 위 "기준 수정"에서 항목마다 만원 단위로 바꾸면 합계와 비율이 바로 다시 계산돼요. 고친 값은 이 기기에만 저장됩니다.',
     total: 3700000,
     divisions: [
       { id: 'food', name: '음식·숙박', std: 600000, cats: ['식비', '카페', '술', '데이트'] },
@@ -449,9 +554,19 @@ export const BENCHMARKS = {
 /** 이전 이름 호환 */
 export const BENCHMARK = BENCHMARKS.all4;
 
-/** 최근 12개월 월평균을 항목별로 비교 (benchKey: 'all4' | 'preschool') */
-export function benchmarkCompare(rows, months = 12, benchKey = 'all4') {
+/**
+ * 최근 12개월 월평균을 항목별로 비교 (benchKey: 'all4' | 'preschool')
+ * custom: { all4: { food: 80, ... }, preschool: {...} } — 만원 단위로 사용자가 고친 기준값
+ */
+export function benchmarkCompare(rows, months = 12, benchKey = 'all4', custom = null) {
   const bench = BENCHMARKS[benchKey] || BENCHMARKS.all4;
+  const over = (custom && custom[benchKey]) || {};
+  const divisions = bench.divisions.map((d) => {
+    const v = over[d.id];
+    const edited = typeof v === 'number' && isFinite(v) && v >= 0;
+    return { ...d, std: edited ? Math.round(v * 10000) : d.std, defaultStd: d.std, edited };
+  });
+  const stdTotal = divisions.reduce((s, d) => s + d.std, 0);
   const bounds = dataBounds(rows);
   const { from, to } = periodRange(months === 12 ? 'Y1' : 'ALL', bounds);
   const range = filterRange(rows, from, to);
@@ -459,15 +574,16 @@ export function benchmarkCompare(rows, months = 12, benchKey = 'all4') {
   const byCat = new Map();
   for (const r of range) byCat.set(r.category, (byCat.get(r.category) || 0) + r.amount);
 
-  const rowsOut = bench.divisions.map((d) => {
+  const rowsOut = divisions.map((d) => {
     let total = 0;
     if (d.cats) for (const c of d.cats) total += byCat.get(c) || 0;
-    else for (const [c, v] of byCat) if (!bench.divisions.some((x) => x.cats && x.cats.includes(c))) total += v;
+    else for (const [c, v] of byCat) if (!divisions.some((x) => x.cats && x.cats.includes(c))) total += v;
     const ours = total / span;
     return { ...d, ours, diff: ours - d.std, rate: d.std ? ours / d.std : 0 };
   });
   const oursTotal = range.reduce((s, r) => s + r.amount, 0) / span;
-  return { bench, rows: rowsOut, oursTotal, span, from, to, stdTotal: bench.total };
+  const customized = Object.keys(over).length > 0;
+  return { bench, rows: rowsOut, oursTotal, span, from, to, stdTotal, divisions, customized, defaultTotal: bench.total };
 }
 
 /** 최근 3개월 경상 생활비 등 시뮬레이터 기초값 */
@@ -489,17 +605,31 @@ export function scenarioContext(rows, threshold) {
   };
 }
 
+/** 입주 예정일 기본값 — 2028년 9월 */
+export const DEFAULT_MOVE_IN = '2028-09';
+
+/** 이번 달 (YYYY-MM) */
+export function currentMonth() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * 입주·육아 재무설계 — 입력은 월 소득·준비금 목표·입주 예정일 셋뿐이다.
+ * 남은 개월은 이번 달부터 입주 예정월까지 센다 (2026-11 → 2028-09 = 22개월).
+ */
 export function scenario(inputs, ctx) {
-  const income = inputs.income * 10000;
-  const fixed = inputs.fixed * 10000;
-  const eduUp = inputs.eduUp * 10000;
-  const reserve = inputs.reserve * 10000;
-  const months = Math.max(1, inputs.months);
+  const income = (Number(inputs.income) || 0) * 10000;
+  const reserve = (Number(inputs.reserve) || 0) * 10000;
+  const moveInMonth = /^\d{4}-\d{2}$/.test(String(inputs.moveInMonth || '')) ? String(inputs.moveInMonth) : DEFAULT_MOVE_IN;
+  const months = Math.max(0, monthsBetween(currentMonth(), moveInMonth));
   const living = ctx.living3;
   const oneOff = ctx.oneOff3;
-  const spend = living + fixed + eduUp;
-  const surplus = income - spend;
+  const surplus = income - living;
+  const projected = surplus * months;
+  const gap = projected - reserve;
+  const needPerMonth = months > 0 ? reserve / months : null;
   const monthsNeeded = surplus > 0 ? Math.ceil(reserve / surplus) : null;
-  const needPerMonth = reserve / months;
-  return { income, fixed, eduUp, reserve, months, living, oneOff, spend, surplus, monthsNeeded, needPerMonth, buffer: income - (living + oneOff + fixed + eduUp) };
+  const coverage = reserve > 0 ? projected / reserve : null;
+  return { income, reserve, moveInMonth, months, living, oneOff, surplus, projected, gap, needPerMonth, monthsNeeded, coverage, buffer: income - (living + oneOff) };
 }

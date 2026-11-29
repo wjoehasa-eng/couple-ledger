@@ -9,11 +9,57 @@ import { listView, listBody } from './list.js';
 import { getSyncUrl, captureFromLocation, buildSyncLink, pullSync, pushSync, clearSyncUrl } from './sync.js';
 import { KRW, won, man, esc, download, debounce } from './util.js';
 
-const DEFAULT_SCENARIO = { income: 600, fixed: 80, eduUp: 20, reserve: 1500, months: 12 };
+/* 시뮬레이터 입력은 월 소득 · 준비금 목표 · 입주 예정일 셋뿐 */
+const DEFAULT_SCENARIO = { income: 600, reserve: 1500, moveInMonth: '2028-09' };
 
 /* 화면 선택 취향은 이 기기의 localStorage에만 남긴다 (기록이 아니라 보기 설정) */
 const LS_BENCH = 'couple_ledger_bench_v1';
 const LS_CAT = 'couple_ledger_catmode_v1';
+const LS_BENCH_CUSTOM = 'couple_ledger_bench_custom_v1';
+const LS_SIM = 'couple_ledger_sim_v1';
+
+function readJson(key) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || 'null');
+    return v && typeof v === 'object' ? v : null;
+  } catch (e) { return null; }
+}
+
+function writeJson(key, value) {
+  try {
+    if (value == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {}
+}
+
+/* 고친 기준값은 { all4: { food: 80, ... }, preschool: {...} } (만원) */
+function readBenchCustom() {
+  const v = readJson(LS_BENCH_CUSTOM);
+  if (!v) return {};
+  const out = {};
+  for (const key of ['all4', 'preschool']) {
+    if (!v[key] || typeof v[key] !== 'object') continue;
+    const set = {};
+    for (const [id, raw] of Object.entries(v[key])) {
+      const n = Number(raw);
+      if (isFinite(n) && n >= 0) set[id] = n;
+    }
+    if (Object.keys(set).length) out[key] = set;
+  }
+  return out;
+}
+
+function readScenario() {
+  const v = readJson(LS_SIM);
+  if (!v) return null;
+  const out = {};
+  const income = Number(v.income);
+  const reserve = Number(v.reserve);
+  if (isFinite(income) && income >= 0) out.income = income;
+  if (isFinite(reserve) && reserve >= 0) out.reserve = reserve;
+  if (typeof v.moveInMonth === 'string' && /^\d{4}-\d{2}$/.test(v.moveInMonth)) out.moveInMonth = v.moveInMonth;
+  return Object.keys(out).length ? out : null;
+}
 
 function readChoice(key, fallback, allowed) {
   try {
@@ -26,6 +72,28 @@ function writeChoice(key, value) {
   try { localStorage.setItem(key, value); } catch (e) {}
 }
 
+/* 소비지표 기준값 수정 — 고친 값은 이 기기 localStorage에만 남긴다 */
+function setBenchValue(key, id, value) {
+  const custom = { ...(app.benchCustom || {}) };
+  custom[key] = { ...(custom[key] || {}), [id]: value };
+  app.benchCustom = custom;
+  writeJson(LS_BENCH_CUSTOM, custom);
+}
+
+function resetBench(key, id) {
+  const custom = { ...(app.benchCustom || {}) };
+  if (id) {
+    const cur = { ...(custom[key] || {}) };
+    delete cur[id];
+    if (Object.keys(cur).length) custom[key] = cur;
+    else delete custom[key];
+  } else {
+    delete custom[key];
+  }
+  app.benchCustom = custom;
+  writeJson(LS_BENCH_CUSTOM, Object.keys(custom).length ? custom : null);
+}
+
 const app = {
   rows: [],
   meta: {},
@@ -34,12 +102,15 @@ const app = {
   threshold: 400000,
   bench: readChoice(LS_BENCH, 'all4', ['all4', 'preschool']),
   catMode: readChoice(LS_CAT, 'raw', ['raw', 'clean']),
+  benchCustom: readBenchCustom(),
+  benchEdit: false,
   thrOpen: false,
   chartMonth: null,
   openCat: null,
+  openRec: null,
   catAll: false,
   recOpen: false,
-  scenario: { ...DEFAULT_SCENARIO },
+  scenario: { ...DEFAULT_SCENARIO, ...(readScenario() || {}) },
   list: { q: '', subject: '', writer: '', category: '', month: '', sort: 'date', limit: 100 },
   syncUrl: null,
   syncOk: false,
@@ -427,6 +498,7 @@ const persistMeta = debounce(() => {
     threshold: app.threshold,
     scenario: app.scenario,
   });
+  writeJson(LS_SIM, app.scenario);
 }, 400);
 
 document.addEventListener('click', (e) => {
@@ -474,6 +546,7 @@ document.addEventListener('click', (e) => {
     app.catMode = catModeBtn.dataset.catmode === 'clean' ? 'clean' : 'raw';
     writeChoice(LS_CAT, app.catMode);
     app.openCat = null;
+    app.openRec = null;
     render();
     return;
   }
@@ -506,6 +579,21 @@ document.addEventListener('click', (e) => {
     const a = actEl.dataset.act;
     if (a === 'thr-toggle') { app.thrOpen = !app.thrOpen; render(); }
     else if (a === 'rec-more') { app.recOpen = !app.recOpen; render(); }
+    else if (a === 'rec-item') {
+      const key = actEl.dataset.reckey;
+      app.openRec = app.openRec === key ? null : key;
+      render();
+    }
+    else if (a === 'bench-edit') { app.benchEdit = !app.benchEdit; render(); }
+    else if (a === 'bench-reset') {
+      resetBench(app.bench === 'preschool' ? 'preschool' : 'all4');
+      render();
+      toast('기본 기준으로 되돌렸어요');
+    }
+    else if (a === 'bench-reset-item') {
+      resetBench(app.bench === 'preschool' ? 'preschool' : 'all4', actEl.dataset.benchid);
+      render();
+    }
     else if (a === 'cat-more') { app.catAll = !app.catAll; render(); }
     else if (a === 'list-more') {
       app.list.limit += 200;
@@ -516,6 +604,7 @@ document.addEventListener('click', (e) => {
       render();
     } else if (a === 'reset-sim') {
       app.scenario = { ...DEFAULT_SCENARIO };
+      writeJson(LS_SIM, app.scenario);
       persistMeta();
       render();
       toast('기본값으로 되돌렸어요');
@@ -542,8 +631,22 @@ document.addEventListener('input', (e) => {
   }
   if (t.matches('[data-sim]')) {
     const key = t.dataset.sim;
-    app.scenario[key] = Math.max(0, Number(t.value) || 0);
+    if (key === 'moveInMonth') {
+      if (!/^\d{4}-\d{2}$/.test(String(t.value || ''))) return;
+      app.scenario.moveInMonth = t.value;
+    } else {
+      app.scenario[key] = Math.max(0, Number(t.value) || 0);
+    }
     persistMeta();
+    renderDebounced();
+    return;
+  }
+  if (t.matches('[data-benchstd]')) {
+    const raw = String(t.value == null ? '' : t.value).trim();
+    if (!raw) return;
+    const v = Number(raw.replace(',', '.'));
+    if (!isFinite(v) || v < 0) return;
+    setBenchValue(app.bench === 'preschool' ? 'preschool' : 'all4', t.dataset.benchstd, v);
     renderDebounced();
   }
 });
@@ -609,6 +712,13 @@ async function boot() {
   if (meta?.period) app.period = meta.period;
   if (meta?.threshold) app.threshold = meta.threshold;
   if (meta?.scenario) app.scenario = { ...DEFAULT_SCENARIO, ...meta.scenario };
+  const savedSim = readScenario();
+  if (savedSim) app.scenario = { ...app.scenario, ...savedSim };
+  /* 예전 버전(고정 저축·교육비 증가·준비 기간) 입력값은 쓰지 않는다 */
+  delete app.scenario.fixed;
+  delete app.scenario.eduUp;
+  delete app.scenario.months;
+  if (!/^\d{4}-\d{2}$/.test(String(app.scenario.moveInMonth || ''))) app.scenario.moveInMonth = DEFAULT_SCENARIO.moveInMonth;
 
   // #s= 링크로 들어왔거나 전에 연결한 적이 있으면, 첫 화면 전에 먼저 받아온다.
   const linked = captureFromLocation() || getSyncUrl();
@@ -648,6 +758,7 @@ window.addEventListener('hashchange', async () => {
 /* 테스트용 — Playwright에서 상태를 읽는다 */
 window.__ledger = {
   state: app,
+  benchCustom: () => JSON.parse(JSON.stringify(app.benchCustom || {})),
   sync: () => ({ url: app.syncUrl, ok: app.syncOk, error: app.syncError, at: app.syncAt, stats: app.syncStats }),
   totals() {
     const total = app.rows.reduce((s, r) => s + r.amount, 0);
