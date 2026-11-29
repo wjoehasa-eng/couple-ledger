@@ -8,8 +8,9 @@
  * [설치 순서]
  * 1. 프로젝트 이름을 '제목 없는 프로젝트'에서 '우리집 가계부 잠금항목'으로 먼저 변경하세요.
  *    (편집기 왼쪽 위 '제목 없는 프로젝트' 클릭 → 이름 입력 → 이름 바꾸기)
- * 2. 아래 SPREADSHEET_ID 에 이 시트 주소의 /d/<ID>/ 부분을 넣습니다.
- *    (이 시트에 붙은 스크립트로 열었다면 비워 두어도 이 시트를 찾습니다.)
+ * 2. 이 시트의 ID를 알려 줍니다. 아래 SPREADSHEET_ID 에 직접 넣거나,
+ *    (권장) 왼쪽 '프로젝트 설정' → 스크립트 속성에 이름 SPREADSHEET_ID, 값 <시트 ID>로 저장하세요.
+ *    이 시트에 붙은 스크립트로 열었다면 둘 다 비워 두어도 이 시트를 찾습니다.
  * 3. 편집기에서 setup 함수를 한 번 실행해 '잠금항목' 탭과 머리글을 만듭니다.
  * 4. 오른쪽 위 [배포] → [새 배포] → 유형 '웹 앱'
  *      - 설명: 우리집 가계부 잠금항목
@@ -196,7 +197,12 @@ function remove_(id) {
 
 /* ── 시트 ─────────────────────────────────────────────── */
 function ss_() {
-  if (SPREADSHEET_ID) return SpreadsheetApp.openById(SPREADSHEET_ID);
+  var id = SPREADSHEET_ID || '';
+  if (!id) {
+    /* 시트 ID는 코드에 적지 않고 '프로젝트 설정 → 스크립트 속성'에 두는 것을 권합니다 */
+    try { id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || ''; } catch (e) { id = ''; }
+  }
+  if (id) return SpreadsheetApp.openById(id);
   var active = null;
   try { active = SpreadsheetApp.getActiveSpreadsheet(); } catch (e) { active = null; }
   if (active) return active;
