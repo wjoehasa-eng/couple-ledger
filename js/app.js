@@ -1,5 +1,5 @@
 /* 우리집 가계부 — 앱 셸, 탭, 가져오기/내보내기 */
-import { loadAll, mergeRows, clearTx, getMeta, setMeta, buildBackup } from './store.js';
+import { loadAll, mergeRows, clearTx, getMeta, setMeta, buildBackup, sanitizeIncome } from './store.js';
 import { parseCsv, parseBackup } from './csv.js';
 import { buildDemoRows } from './demo.js';
 import { homeView } from './home.js';
@@ -7,16 +7,15 @@ import { patternView } from './pattern.js';
 import { diagnosisView } from './diagnosis.js';
 import { listView, listBody } from './list.js';
 import { getSyncUrl, captureFromLocation, buildSyncLink, pullSync, pushSync, clearSyncUrl } from './sync.js';
+import { dataBounds, normalizeCustomRange, monthlyBalance, isMonth } from './analytics.js';
 import { KRW, won, man, esc, download, debounce } from './util.js';
-
-/* 시뮬레이터 입력은 월 소득 · 준비금 목표 · 입주 예정일 셋뿐 */
-const DEFAULT_SCENARIO = { income: 600, reserve: 1500, moveInMonth: '2028-09' };
 
 /* 화면 선택 취향은 이 기기의 localStorage에만 남긴다 (기록이 아니라 보기 설정) */
 const LS_BENCH = 'couple_ledger_bench_v1';
 const LS_CAT = 'couple_ledger_catmode_v1';
 const LS_BENCH_CUSTOM = 'couple_ledger_bench_custom_v1';
-const LS_SIM = 'couple_ledger_sim_v1';
+const LS_RANGE = 'couple_ledger_period_range_v1';
+const LS_INCOME = 'couple_ledger_monthly_income_v1';
 
 function readJson(key) {
   try {
@@ -49,16 +48,16 @@ function readBenchCustom() {
   return out;
 }
 
-function readScenario() {
-  const v = readJson(LS_SIM);
-  if (!v) return null;
-  const out = {};
-  const income = Number(v.income);
-  const reserve = Number(v.reserve);
-  if (isFinite(income) && income >= 0) out.income = income;
-  if (isFinite(reserve) && reserve >= 0) out.reserve = reserve;
-  if (typeof v.moveInMonth === 'string' && /^\d{4}-\d{2}$/.test(v.moveInMonth)) out.moveInMonth = v.moveInMonth;
-  return Object.keys(out).length ? out : null;
+/** 기간 지정 값 — { from: 'YYYY-MM', to: 'YYYY-MM' } */
+function readRange() {
+  const v = readJson(LS_RANGE);
+  if (!v || !isMonth(v.from) || !isMonth(v.to)) return null;
+  return { from: v.from, to: v.to };
+}
+
+/** 월별 가계소득 — { '2026-11': 650 } (만원) */
+function readIncome() {
+  return sanitizeIncome(readJson(LS_INCOME));
 }
 
 function readChoice(key, fallback, allowed) {
@@ -104,13 +103,15 @@ const app = {
   catMode: readChoice(LS_CAT, 'raw', ['raw', 'clean']),
   benchCustom: readBenchCustom(),
   benchEdit: false,
+  custom: readRange(),
+  monthlyIncome: readIncome(),
+  incomeMonth: null,
   thrOpen: false,
   chartMonth: null,
   openCat: null,
   openRec: null,
   catAll: false,
   recOpen: false,
-  scenario: { ...DEFAULT_SCENARIO, ...(readScenario() || {}) },
   list: { q: '', subject: '', writer: '', category: '', month: '', sort: 'date', limit: 100 },
   syncUrl: null,
   syncOk: false,
@@ -118,6 +119,46 @@ const app = {
   syncStats: null,
   syncAt: null,
 };
+
+/* ---------- 기간 지정 · 월별 소득 ---------- */
+
+/** 기간 지정 달 바꾸기 — 방금 고른 쪽을 기준으로 from <= to를 맞추고 기록 범위 안으로 다듬는다 */
+function applyRange(key, raw, commit) {
+  const bounds = dataBounds(app.rows);
+  if (!isMonth(raw)) {
+    if (commit) { app.custom = normalizeCustomRange(app.custom, bounds); render(); }
+    return;
+  }
+  const next = { ...(app.custom || {}) };
+  next[key] = raw;
+  if (!isMonth(next.from)) next.from = raw;
+  if (!isMonth(next.to)) next.to = raw;
+  if (key === 'from' && next.from > next.to) next.to = next.from;
+  if (key === 'to' && next.to < next.from) next.from = next.to;
+  app.custom = normalizeCustomRange(next, bounds);
+  writeJson(LS_RANGE, app.custom);
+  persistMeta();
+  render();
+}
+
+/** 그 달의 가계소득(만원)을 저장한다. value가 null이면 지운다. */
+function setIncome(month, value) {
+  if (!isMonth(month)) return;
+  const next = { ...(app.monthlyIncome || {}) };
+  if (value == null) delete next[month];
+  else next[month] = value;
+  app.monthlyIncome = sanitizeIncome(next);
+  writeJson(LS_INCOME, Object.keys(app.monthlyIncome).length ? app.monthlyIncome : null);
+}
+
+/** 다른 기기·백업에서 받은 월별 소득을 더한다 — 이 기기에서 직접 넣은 값이 우선 */
+function mergeIncome(remote) {
+  const incoming = sanitizeIncome(remote);
+  if (!Object.keys(incoming).length) return;
+  const merged = { ...incoming, ...(app.monthlyIncome || {}) };
+  app.monthlyIncome = sanitizeIncome(merged);
+  writeJson(LS_INCOME, app.monthlyIncome);
+}
 
 /* ---------- 동기화 링크 ---------- */
 
@@ -219,7 +260,7 @@ function onboardingView() {
     <div class="onb__pillars">
       <div class="pillar"><span class="pillar__ic">1</span><div><b>경상 생활비와 큰 지출을 나눠서</b><p>매달 나가는 돈과 한 번에 쓴 돈을 자동으로 구분해요.</p></div></div>
       <div class="pillar"><span class="pillar__ic">2</span><div><b>우리 집 소비를 국가 통계와 비교</b><p>4인 가구 평균과 항목별로 나란히 놓고 봐요.</p></div></div>
-      <div class="pillar"><span class="pillar__ic">3</span><div><b>입주·육아 준비 계산까지</b><p>남는 돈과 준비금이 모이는 시점을 계산해요.</p></div></div>
+      <div class="pillar"><span class="pillar__ic">3</span><div><b>달마다 남는 돈을 한눈에</b><p>그 달 소득을 넣으면 실제 지출을 빼서 남는 돈을 바로 보여 줘요.</p></div></div>
     </div>
     <p class="privacy-note">${privacyNote()}</p>
   </div>`;
@@ -307,6 +348,7 @@ async function runSync(opts = {}) {
     app.syncOk = true;
     app.syncStats = r;
     app.syncAt = new Date().toISOString();
+    if (r.income && Object.keys(r.income).length) mergeIncome(r.income);
     if (r.added > 0) {
       app.rows = await loadAll();
       app.list.limit = 100;
@@ -332,7 +374,7 @@ async function runSync(opts = {}) {
 async function pushToSync() {
   if (!app.syncUrl || !app.syncOk || !app.rows.length) return;
   try {
-    const r = await pushSync(app.syncUrl, app.rows);
+    const r = await pushSync(app.syncUrl, app.rows, app.monthlyIncome);
     if (r.ok) app.syncAt = new Date().toISOString();
   } catch (e) {
     app.syncError = (e && e.message) ? e.message : '보내지 못했어요';
@@ -390,6 +432,7 @@ async function importFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return;
   const all = [];
+  let income = {};
   let skipped = 0;
   let jsonError = null;
   for (let i = 0; i < files.length; i++) {
@@ -398,6 +441,7 @@ async function importFiles(fileList) {
       const text = await readFileText(f);
       const res = isJsonFile(f) ? parseBackup(text) : parseCsv(text);
       if (isJsonFile(f) && res.error && !res.rows.length) jsonError = res.error;
+      if (res.monthlyIncome) income = { ...income, ...res.monthlyIncome };
       const src = `${i}:${f.name}`;
       for (const r of res.rows) { r._src = src; all.push(r); }
       skipped += res.skipped || 0;
@@ -416,6 +460,7 @@ async function importFiles(fileList) {
   app.rows = await loadAll();
   await setMeta({ demo: false });
   app.meta.demo = false;
+  mergeIncome(income);
   app.list.limit = 100;
   app.tab = 'home';
   render();
@@ -429,7 +474,7 @@ async function importFiles(fileList) {
 
 async function exportBackup() {
   if (!app.rows.length) { toast('내보낼 기록이 없어요', 'err'); return; }
-  const backup = buildBackup(app.rows);
+  const backup = buildBackup(app.rows, { monthlyIncome: app.monthlyIncome });
   const name = backup.period.from && backup.period.to
     ? `buboo-backup-${backup.period.from.replace('-', '')}-${backup.period.to.replace('-', '')}.json`
     : 'buboo-backup.json';
@@ -496,9 +541,9 @@ const persistMeta = debounce(() => {
   setMeta({
     period: app.period,
     threshold: app.threshold,
-    scenario: app.scenario,
+    custom: app.custom,
   });
-  writeJson(LS_SIM, app.scenario);
+  writeJson(LS_RANGE, app.custom);
 }, 400);
 
 document.addEventListener('click', (e) => {
@@ -510,7 +555,12 @@ document.addEventListener('click', (e) => {
 
   const periodBtn = e.target.closest('[data-period]');
   if (periodBtn) {
-    app.period = periodBtn.dataset.period;
+    const id = periodBtn.dataset.period;
+    if (id === 'CUSTOM') {
+      app.custom = normalizeCustomRange(app.custom, dataBounds(app.rows));
+      writeJson(LS_RANGE, app.custom);
+    }
+    app.period = id;
     app.chartMonth = null;
     render();
     persistMeta();
@@ -584,7 +634,20 @@ document.addEventListener('click', (e) => {
       app.openRec = app.openRec === key ? null : key;
       render();
     }
-    else if (a === 'bench-edit') { app.benchEdit = !app.benchEdit; render(); }
+    else if (a === 'bench-edit') {
+      app.benchEdit = !app.benchEdit;
+      render();
+      if (!app.benchEdit && app.benchCustom && Object.keys(app.benchCustom).length) toast('기준을 저장했어요', 'ok');
+    }
+    else if (a === 'bench-edit-row') {
+      app.benchEdit = true;
+      render();
+      const el = document.getElementById('bench-std-' + actEl.dataset.benchid);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (el.select) el.select();
+      }
+    }
     else if (a === 'bench-reset') {
       resetBench(app.bench === 'preschool' ? 'preschool' : 'all4');
       render();
@@ -595,6 +658,16 @@ document.addEventListener('click', (e) => {
       render();
     }
     else if (a === 'cat-more') { app.catAll = !app.catAll; render(); }
+    else if (a === 'mi-prev' || a === 'mi-next') {
+      const mb = monthlyBalance(app.rows, app.monthlyIncome, app.incomeMonth);
+      const i = mb.months.indexOf(mb.month);
+      const target = a === 'mi-prev' ? mb.months[i + 1] : mb.months[i - 1];
+      if (target) { app.incomeMonth = target; render(); }
+    }
+    else if (a === 'mi-pick') {
+      const m = actEl.dataset.month;
+      if (m) { app.incomeMonth = m; render(); }
+    }
     else if (a === 'list-more') {
       app.list.limit += 200;
       const body = $('#listBody');
@@ -602,12 +675,6 @@ document.addEventListener('click', (e) => {
     } else if (a === 'filter-reset') {
       app.list = { ...app.list, q: '', subject: '', writer: '', category: '', month: '', limit: 100 };
       render();
-    } else if (a === 'reset-sim') {
-      app.scenario = { ...DEFAULT_SCENARIO };
-      writeJson(LS_SIM, app.scenario);
-      persistMeta();
-      render();
-      toast('기본값으로 되돌렸어요');
     }
   }
 });
@@ -629,15 +696,17 @@ document.addEventListener('input', (e) => {
     if (body) body.innerHTML = listBody(app);
     return;
   }
-  if (t.matches('[data-sim]')) {
-    const key = t.dataset.sim;
-    if (key === 'moveInMonth') {
-      if (!/^\d{4}-\d{2}$/.test(String(t.value || ''))) return;
-      app.scenario.moveInMonth = t.value;
-    } else {
-      app.scenario[key] = Math.max(0, Number(t.value) || 0);
-    }
-    persistMeta();
+  if (t.matches('[data-range]')) {
+    applyRange(t.dataset.range === 'to' ? 'to' : 'from', t.value, false);
+    return;
+  }
+  if (t.matches('[data-mi-income]')) {
+    const raw = String(t.value == null ? '' : t.value).trim();
+    const month = app.incomeMonth;
+    if (!raw) { setIncome(month, null); renderDebounced(); return; }
+    const v = Number(raw.replace(',', '.'));
+    if (!isFinite(v) || v < 0) return;
+    setIncome(month, Math.round(v * 100) / 100);
     renderDebounced();
     return;
   }
@@ -657,6 +726,14 @@ document.addEventListener('change', (e) => {
     app.threshold = Number(t.value);
     persistMeta();
     render();
+    return;
+  }
+  if (t.matches('[data-range]')) {
+    applyRange(t.dataset.range === 'to' ? 'to' : 'from', t.value, true);
+    return;
+  }
+  if (t.matches('[data-mi-month]')) {
+    if (isMonth(t.value)) { app.incomeMonth = t.value; render(); }
     return;
   }
   if (t.matches('[data-filter]')) {
@@ -711,14 +788,12 @@ async function boot() {
   app.meta = meta || {};
   if (meta?.period) app.period = meta.period;
   if (meta?.threshold) app.threshold = meta.threshold;
-  if (meta?.scenario) app.scenario = { ...DEFAULT_SCENARIO, ...meta.scenario };
-  const savedSim = readScenario();
-  if (savedSim) app.scenario = { ...app.scenario, ...savedSim };
-  /* 예전 버전(고정 저축·교육비 증가·준비 기간) 입력값은 쓰지 않는다 */
-  delete app.scenario.fixed;
-  delete app.scenario.eduUp;
-  delete app.scenario.months;
-  if (!/^\d{4}-\d{2}$/.test(String(app.scenario.moveInMonth || ''))) app.scenario.moveInMonth = DEFAULT_SCENARIO.moveInMonth;
+  if (meta?.custom && isMonth(meta.custom.from) && isMonth(meta.custom.to)) app.custom = { from: meta.custom.from, to: meta.custom.to };
+
+  // 기간 지정·월별 남는 돈은 기록 범위 안에서 시작한다
+  const bounds = dataBounds(app.rows);
+  app.custom = normalizeCustomRange(app.custom, bounds);
+  app.incomeMonth = bounds.max || null;
 
   // #s= 링크로 들어왔거나 전에 연결한 적이 있으면, 첫 화면 전에 먼저 받아온다.
   const linked = captureFromLocation() || getSyncUrl();
@@ -726,6 +801,9 @@ async function boot() {
     app.syncUrl = linked;
     if (!app.rows.length) renderLoading();
     await runSync({ quiet: true });
+    const b = dataBounds(app.rows);
+    app.custom = normalizeCustomRange(app.custom, b);
+    app.incomeMonth = b.max || app.incomeMonth;
   }
 
   render();
@@ -759,6 +837,13 @@ window.addEventListener('hashchange', async () => {
 window.__ledger = {
   state: app,
   benchCustom: () => JSON.parse(JSON.stringify(app.benchCustom || {})),
+  income: () => JSON.parse(JSON.stringify(app.monthlyIncome || {})),
+  custom: () => JSON.parse(JSON.stringify(app.custom || {})),
+  range() {
+    const b = dataBounds(app.rows);
+    const mb = monthlyBalance(app.rows, app.monthlyIncome, app.incomeMonth);
+    return { bounds: b, month: mb.month, income: mb.incomeMan, saved: mb.saved, spent: mb.spent, left: mb.left, months: mb.months.length };
+  },
   sync: () => ({ url: app.syncUrl, ok: app.syncOk, error: app.syncError, at: app.syncAt, stats: app.syncStats }),
   totals() {
     const total = app.rows.reduce((s, r) => s + r.amount, 0);

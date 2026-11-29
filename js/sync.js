@@ -4,7 +4,7 @@
      한 번 읽은 주소는 이 기기 브라우저(localStorage)에만 보관한다.
    - 받아온 기록은 IndexedDB에 합치고(중복 제거), 기존 기록을 지우거나 덮지 않는다. */
 
-import { mergeRows, buildBackup } from './store.js';
+import { mergeRows, buildBackup, sanitizeIncome } from './store.js';
 import { parseBackup } from './csv.js';
 
 const KEY = 'couple_ledger_sync_url_v1';
@@ -127,27 +127,30 @@ export function buildSyncLink(url) {
 /* ---------- 주고받기 ---------- */
 
 /** 연결된 주소에서 기록을 받아 로컬에 합친다.
- *  { added, dup, count, error } — 네트워크 오류는 throw. */
+ *  월별 소득은 받아온 값과 이 기기 값을 더한다(이 기기에서 직접 넣은 값이 우선).
+ *  { added, dup, count, income, error } — 네트워크 오류는 throw. */
 export async function pullSync(url) {
   const res = await fetch(url, { cache: 'no-store', credentials: 'omit', mode: 'cors' });
   if (!res.ok) throw new Error(`연결에 실패했어요 (${res.status})`);
   const text = await res.text();
   const body = (text || '').trim();
-  if (!body || body === 'null') return { added: 0, dup: 0, count: 0 };
+  if (!body || body === 'null') return { added: 0, dup: 0, count: 0, income: null };
 
   const parsed = parseBackup(body);
+  const income = parsed.monthlyIncome || {};
   if (!parsed.rows.length) {
-    return { added: 0, dup: 0, count: 0, error: parsed.error || '받아온 기록이 없어요' };
+    return { added: 0, dup: 0, count: 0, income, error: parsed.error || '받아온 기록이 없어요' };
   }
   const merged = await mergeRows(parsed.rows);
-  return { ...merged, count: parsed.rows.length };
+  return { ...merged, count: parsed.rows.length, income };
 }
 
 /** 이 기기의 전체 기록을 연결된 주소로 보낸다(백업 JSON 그대로).
+ *  월별 소득도 같이 보내 다른 기기가 같은 금액을 보게 한다.
  *  빈 기록으로는 보내지 않는다 — 다른 기기 기록을 지우지 않기 위해서. */
-export async function pushSync(url, rows) {
+export async function pushSync(url, rows, monthlyIncome) {
   if (!rows || !rows.length) return { ok: false, reason: 'empty' };
-  const backup = buildBackup(rows);
+  const backup = buildBackup(rows, { monthlyIncome: sanitizeIncome(monthlyIncome) });
   const res = await fetch(url, {
     method: 'PUT',
     cache: 'no-store',

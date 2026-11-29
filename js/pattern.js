@@ -1,13 +1,14 @@
 /* 패턴 — 카테고리 순위, 연도별 변화, 요일·월중, 반복 지출 */
-import { PERIODS, dataBounds, periodRange, filterRange, summarize, categoryStats, yoyStats, weekdayStats, monthPartStats, recurringStats } from './analytics.js';
+import { dataBounds, periodRange, filterRange, summarize, categoryStats, yoyStats, weekdayStats, monthPartStats, recurringStats } from './analytics.js';
 import { KRW, won, man, pct, esc, monthLabel, monthLabelKo, colorAt } from './util.js';
+import { periodBar } from './periodbar.js';
 
 const DOW = ['일', '월', '화', '수', '목', '금', '토'];
 
 export function patternView(app) {
   const rows = app.rows;
   const bounds = dataBounds(rows);
-  const { from, to } = periodRange(app.period, bounds);
+  const { from, to } = periodRange(app.period, bounds, app.custom);
   const range = filterRange(rows, from, to);
   const s = summarize(range);
   const months = s.months || 1;
@@ -25,12 +26,7 @@ export function patternView(app) {
 
   return `
 <section class="screen">
-  <div class="periodbar">
-    <div class="seg" role="tablist" aria-label="조회 기간">
-      ${PERIODS.map((p) => `<button type="button" class="seg__btn ${app.period === p.id ? 'is-active' : ''}" data-period="${p.id}" role="tab" aria-selected="${app.period === p.id}">${p.label}</button>`).join('')}
-    </div>
-    <p class="periodbar__meta">${from ? `${monthLabel(from)} – ${monthLabel(to)} · ${months}개월` : '기록 없음'}</p>
-  </div>
+  ${periodBar(app)}
 
   <div class="card">
     <div class="card__head">

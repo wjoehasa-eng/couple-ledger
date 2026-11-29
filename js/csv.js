@@ -138,5 +138,19 @@ export function parseBackup(text) {
     const n = normalizeBackupRow(r);
     if (n) rows.push(n); else skipped++;
   }
-  return { rows, skipped, error: rows.length ? null : '복원할 거래가 없어요. 기존 데이터는 그대로 두었습니다.' };
+  const monthlyIncome = normalizeIncomeMap(!Array.isArray(data) ? data.monthlyIncome : null);
+  return { rows, skipped, monthlyIncome, error: rows.length ? null : '복원할 거래가 없어요. 기존 데이터는 그대로 두었습니다.' };
+}
+
+/** 백업의 월별 소득 지도 — 잘못된 키·값은 버린다 */
+export function normalizeIncomeMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [m, v] of Object.entries(raw)) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) continue;
+    const n = Number(v);
+    if (!isFinite(n) || n < 0) continue;
+    out[m] = n;
+  }
+  return out;
 }

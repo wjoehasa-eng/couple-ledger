@@ -7,7 +7,15 @@ export const PERIODS = [
   { id: 'M3', label: '3개월', months: 3 },
   { id: 'Y1', label: '1년', months: 12 },
   { id: 'ALL', label: '전체', months: null },
+  { id: 'CUSTOM', label: '기간 지정', months: null, custom: true },
 ];
+
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** 'YYYY-MM' 형식인지 */
+export function isMonth(v) {
+  return typeof v === 'string' && MONTH_RE.test(v);
+}
 
 /** 고정적으로 매달 나가는 항목 — 큰 지출로 세지 않는다 */
 export const FIXED_CATEGORIES = ['주거비', '공과금', '통신', '보험'];
@@ -24,9 +32,32 @@ export function dataBounds(rows) {
   return { min, max };
 }
 
-export function periodRange(period, bounds) {
+/** 기간 지정의 기본값 — 마지막 달에서 최근 6개월 */
+export function defaultCustomRange(bounds) {
+  if (!bounds || !bounds.max) return { from: null, to: null };
+  const to = bounds.max;
+  const from = addMonths(to, -5);
+  return { from: from < bounds.min ? bounds.min : from, to };
+}
+
+/** 저장된 기간 지정 값을 기록 범위 안으로 다듬는다 (from <= to 보장) */
+export function normalizeCustomRange(custom, bounds) {
+  const base = defaultCustomRange(bounds);
+  if (!base.to) return base;
+  let from = isMonth(custom && custom.from) ? custom.from : base.from;
+  let to = isMonth(custom && custom.to) ? custom.to : base.to;
+  if (from > to) { const t = from; from = to; to = t; }
+  if (from < bounds.min) from = bounds.min;
+  if (to > bounds.max) to = bounds.max;
+  if (from > to) from = to;
+  return { from, to };
+}
+
+/** period: M1 | M3 | Y1 | ALL | CUSTOM. CUSTOM이면 custom({ from, to })을 쓴다. */
+export function periodRange(period, bounds, custom) {
   if (!bounds.max) return { from: null, to: null };
-  const def = PERIODS.find((p) => p.id === period) || PERIODS[3];
+  if (period === 'CUSTOM') return normalizeCustomRange(custom, bounds);
+  const def = PERIODS.find((p) => p.id === period) || PERIODS.find((p) => p.id === 'ALL');
   if (!def.months) return { from: bounds.min, to: bounds.max };
   const to = bounds.max;
   const from = addMonths(to, -(def.months - 1));
@@ -586,50 +617,45 @@ export function benchmarkCompare(rows, months = 12, benchKey = 'all4', custom = 
   return { bench, rows: rowsOut, oursTotal, span, from, to, stdTotal, divisions, customized, defaultTotal: bench.total };
 }
 
-/** 최근 3개월 경상 생활비 등 시뮬레이터 기초값 */
-export function scenarioContext(rows, threshold) {
-  const bounds = dataBounds(rows);
-  const last3 = filterRange(rows, ...Object.values(periodRange('M3', bounds)));
-  const split3 = splitRecurring(last3, threshold);
-  const s3 = summarize(last3);
-  const eduMonthly = (() => {
-    const y1 = filterRange(rows, ...Object.values(periodRange('Y1', bounds)));
-    const months = monthCount(y1) || 1;
-    return y1.filter((r) => r.category === '교육').reduce((s, r) => s + r.amount, 0) / months;
-  })();
-  return {
-    living3: split3.regular.reduce((s, r) => s + r.amount, 0) / Math.max(1, monthCount(last3)),
-    oneOff3: split3.oneOff.reduce((s, r) => s + r.amount, 0) / Math.max(1, monthCount(last3)),
-    total3: s3.monthlyAvg,
-    eduMonthly,
-  };
-}
+/* ---------- 월별 남는 돈 ---------- */
 
-/** 입주 예정일 기본값 — 2028년 9월 */
-export const DEFAULT_MOVE_IN = '2028-09';
-
-/** 이번 달 (YYYY-MM) */
-export function currentMonth() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+/** 가계부의 달별 지출 합계 (YYYY-MM → 원) */
+export function monthlySpend(rows) {
+  const map = new Map();
+  for (const r of rows) {
+    const m = r.date.slice(0, 7);
+    map.set(m, (map.get(m) || 0) + r.amount);
+  }
+  return map;
 }
 
 /**
- * 입주·육아 재무설계 — 입력은 월 소득·준비금 목표·입주 예정일 셋뿐이다.
- * 남은 개월은 이번 달부터 입주 예정월까지 센다 (2026-11 → 2028-09 = 22개월).
+ * 월별 남는 돈 — 달마다 입력한 소득(만원)과 그 달 실제 지출의 차이.
+ * income: { '2026-11': 650, ... } (만원)
+ * month: 보고 있는 달 (없으면 기록이 있는 가장 최근 달)
  */
-export function scenario(inputs, ctx) {
-  const income = (Number(inputs.income) || 0) * 10000;
-  const reserve = (Number(inputs.reserve) || 0) * 10000;
-  const moveInMonth = /^\d{4}-\d{2}$/.test(String(inputs.moveInMonth || '')) ? String(inputs.moveInMonth) : DEFAULT_MOVE_IN;
-  const months = Math.max(0, monthsBetween(currentMonth(), moveInMonth));
-  const living = ctx.living3;
-  const oneOff = ctx.oneOff3;
-  const surplus = income - living;
-  const projected = surplus * months;
-  const gap = projected - reserve;
-  const needPerMonth = months > 0 ? reserve / months : null;
-  const monthsNeeded = surplus > 0 ? Math.ceil(reserve / surplus) : null;
-  const coverage = reserve > 0 ? projected / reserve : null;
-  return { income, reserve, moveInMonth, months, living, oneOff, surplus, projected, gap, needPerMonth, monthsNeeded, coverage, buffer: income - (living + oneOff) };
+export function monthlyBalance(rows, income, month) {
+  const spend = monthlySpend(rows);
+  const saved = income && typeof income === 'object' ? income : {};
+  const entered = Object.keys(saved)
+    .filter((m) => isMonth(m) && isFinite(Number(saved[m])) && Number(saved[m]) >= 0)
+    .sort()
+    .reverse();
+  const dataMonths = [...spend.keys()].sort();
+  const months = [...new Set([...dataMonths, ...entered])].sort().reverse();
+  const sel = isMonth(month) && months.includes(month) ? month : (months[0] || null);
+  const fallback = entered.length ? Number(saved[entered[0]]) : 600;
+  const has = sel != null && Object.prototype.hasOwnProperty.call(saved, sel) && isFinite(Number(saved[sel])) && Number(saved[sel]) >= 0;
+  const incomeMan = has ? Number(saved[sel]) : fallback;
+  const spent = sel ? (spend.get(sel) || 0) : 0;
+  return {
+    months,
+    month: sel,
+    saved: has ? Number(saved[sel]) : null,
+    fallback,
+    incomeMan,
+    spent,
+    left: Math.round(incomeMan * 10000) - spent,
+    entered,
+  };
 }

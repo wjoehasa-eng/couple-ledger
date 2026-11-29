@@ -1,11 +1,12 @@
 /* 홈 — 기간 요약, 생활비 구성, 주체/입력자 비중, 월별 추이 */
-import { PERIODS, dataBounds, periodRange, filterRange, summarize, splitRecurring, groupSum, monthlySeries, monthCount } from './analytics.js';
+import { dataBounds, periodRange, filterRange, summarize, splitRecurring, groupSum, monthlySeries } from './analytics.js';
 import { KRW, won, man, pct, esc, colorAt, monthLabel, monthLabelKo, addMonths } from './util.js';
+import { periodBar } from './periodbar.js';
 
 export function homeView(app) {
   const rows = app.rows;
   const bounds = dataBounds(rows);
-  const { from, to } = periodRange(app.period, bounds);
+  const { from, to } = periodRange(app.period, bounds, app.custom);
   const range = filterRange(rows, from, to);
   const s = summarize(range);
   const split = splitRecurring(range, app.threshold);
@@ -18,8 +19,10 @@ export function homeView(app) {
   const subjects = groupSum(range, (r) => r.subject);
   const writers = groupSum(range, (r) => r.writer);
 
-  // 차트는 최근 12개월(전체 기간이면 전부)을 보여 준다
-  const seriesFrom = app.period === 'ALL' ? bounds.min : (addMonths(to, -11) < bounds.min ? bounds.min : addMonths(to, -11));
+  // 차트는 고른 기간의 달들을 보여 준다 (전체면 전부, 1년·3개월·1개월은 최근 12개월까지)
+  const seriesFrom = app.period === 'ALL' ? bounds.min
+    : app.period === 'CUSTOM' ? from
+      : (addMonths(to, -11) < bounds.min ? bounds.min : addMonths(to, -11));
   const series = monthlySeries(rows, seriesFrom, to);
   const maxTotal = Math.max(1, ...series.map((m) => m.total));
   const selMonth = series.some((m) => m.month === app.chartMonth) ? app.chartMonth : to;
@@ -29,12 +32,7 @@ export function homeView(app) {
 
   return `
 <section class="screen">
-  <div class="periodbar">
-    <div class="seg" role="tablist" aria-label="조회 기간">
-      ${PERIODS.map((p) => `<button type="button" class="seg__btn ${app.period === p.id ? 'is-active' : ''}" data-period="${p.id}" role="tab" aria-selected="${app.period === p.id}">${p.label}</button>`).join('')}
-    </div>
-    <p class="periodbar__meta">${from ? `${monthLabel(from)} – ${monthLabel(to)} · ${months}개월` : '기록 없음'}</p>
-  </div>
+  ${periodBar(app)}
 
   <div class="card hero">
     <div class="hero__label">총 지출</div>

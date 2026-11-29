@@ -179,13 +179,18 @@ export async function setMeta(patch) {
   return patch;
 }
 
-export function buildBackup(rows) {
+/**
+ * 백업 JSON — 기록과 함께 기기에 입력한 월 가계소득(만원)도 담는다.
+ * extra: { monthlyIncome: { '2026-11': 650, ... } }
+ */
+export function buildBackup(rows, extra) {
   const sorted = rows.slice().sort((a, b) =>
     a.date === b.date ? (a.amount - b.amount) : (a.date < b.date ? -1 : 1)
   );
   const total = sorted.reduce((s, r) => s + r.amount, 0);
   const dates = sorted.map((r) => r.date);
-  return {
+  const income = sanitizeIncome(extra && extra.monthlyIncome);
+  const out = {
     app: 'couple-ledger',
     appName: '우리집 가계부',
     schemaVersion: 1,
@@ -207,4 +212,19 @@ export function buildBackup(rows) {
       amount: r.amount,
     })),
   };
+  if (Object.keys(income).length) out.monthlyIncome = income;
+  return out;
+}
+
+/** 월별 소득 지도 정리 — 'YYYY-MM' 키와 0 이상의 숫자만 남긴다 */
+export function sanitizeIncome(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [m, v] of Object.entries(raw)) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) continue;
+    const n = Number(v);
+    if (!isFinite(n) || n < 0) continue;
+    out[m] = Math.round(n * 100) / 100;
+  }
+  return out;
 }

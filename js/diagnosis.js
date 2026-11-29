@@ -1,16 +1,17 @@
-/* 재무진단 — 대한민국 소비지표 비교(기준 수정 가능) + 입주 재무설계 시뮬레이터 */
-import { BENCHMARKS, benchmarkCompare, scenarioContext, scenario } from './analytics.js';
+/* 재무진단 — 소비지표 비교(기준 수정 가능) + 월별 남는 돈 */
+import { BENCHMARKS, benchmarkCompare, monthlyBalance } from './analytics.js';
 import { won, man, esc, monthLabelKo } from './util.js';
+
+const PENCIL = '<svg class="pill-ic" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.3 2.2a1.4 1.4 0 0 1 2 2L5.6 11.9l-2.7.8.8-2.7 7.6-7.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
 
 export function diagnosisView(app) {
   const benchKey = app.bench === 'preschool' ? 'preschool' : 'all4';
   const bench = BENCHMARKS[benchKey];
   const edit = !!app.benchEdit;
   const cmp = benchmarkCompare(app.rows, 12, benchKey, app.benchCustom);
-  const ctx = scenarioContext(app.rows, app.threshold);
-  const sim = scenario(app.scenario, ctx);
   const maxBench = Math.max(...cmp.rows.map((r) => Math.max(r.ours, r.std)), 1);
   const totalRate = cmp.stdTotal ? cmp.oursTotal / cmp.stdTotal : 0;
+  const mb = monthlyBalance(app.rows, app.monthlyIncome, app.incomeMonth);
 
   return `
 <section class="screen">
@@ -18,18 +19,17 @@ export function diagnosisView(app) {
     <div class="card__head">
       <h2 class="card__title">대한민국 소비지표 비교</h2>
       <div class="head-actions">
-        ${cmp.customized && !edit ? '<span class="badge">수정한 기준</span>' : ''}
         ${edit
-          ? `<button type="button" class="link-btn" data-act="bench-reset">초기화</button>
-             <button type="button" class="link-btn link-btn--strong" data-act="bench-edit">완료</button>`
-          : '<button type="button" class="link-btn" data-act="bench-edit">기준 수정</button>'}
+          ? `<button type="button" class="pill-btn pill-btn--ghost" data-act="bench-reset">초기화</button>
+             <button type="button" class="pill-btn pill-btn--primary" data-act="bench-edit">완료</button>`
+          : `<button type="button" class="pill-btn ${benchKey === 'preschool' ? 'pill-btn--primary' : 'pill-btn--tint'}" data-act="bench-edit" aria-label="기준 수정">${PENCIL}기준 수정</button>`}
       </div>
     </div>
     <div class="seg seg--sm" role="group" aria-label="비교 기준">
       <button type="button" class="seg__btn ${benchKey === 'all4' ? 'is-active' : ''}" data-bench="all4" aria-pressed="${benchKey === 'all4'}">4인 전체 평균</button>
       <button type="button" class="seg__btn ${benchKey === 'preschool' ? 'is-active' : ''}" data-bench="preschool" aria-pressed="${benchKey === 'preschool'}">내 목표 기준</button>
     </div>
-    <p class="cat-mode-note">최근 12개월 월평균과 비교해요.${edit ? ' 항목별 기준값을 만원 단위로 고치면 합계·비율이 바로 다시 계산돼요.' : ''}</p>
+    <p class="cat-mode-note">${cmp.customized && !edit ? '<span class="badge">수정한 기준</span> ' : ''}최근 12개월 월평균과 비교해요.${edit ? ' 항목별 기준값을 만원 단위로 고치면 합계·비율이 바로 다시 계산돼요.' : ' 기준 금액을 누르면 항목별로 고칠 수 있어요.'}</p>
     <div class="result">
       <div class="result__label">${esc(bench.short)} 대비</div>
       <div class="result__big">${totalRate ? Math.round(totalRate * 100) + '%' : '–'}</div>
@@ -58,110 +58,131 @@ export function diagnosisView(app) {
                  <span>만원</span>
                  <button type="button" class="mini-reset" data-act="bench-reset-item" data-benchid="${esc(r.id)}" aria-label="${esc(r.name)} 기준 초기화">초기화</button>
                </div>`
-            : `<div class="bench__std">기준 ${man(r.std)}${r.edited ? ` · 기본 ${man(r.defaultStd)}` : ''}</div>`}
+            : `<button type="button" class="bench__std bench__std--tap" data-act="bench-edit-row" data-benchid="${esc(r.id)}" aria-label="${esc(r.name)} 기준 수정">
+                 기준 ${man(r.std)}${r.edited ? ` · 기본 ${man(r.defaultStd)}` : ''}<span class="bench__pencil">${PENCIL}</span>
+               </button>`}
         </div>`).join('')}
     </div>
 
     <p class="card__note">${esc(bench.note)} 이 가계부는 부부가 함께 쓰는 생활비만 담고 있어 개인 용돈·보험료·대출 이자는 따로 더해 비교해야 해요. 항목은 카테고리 이름을 기준으로 비슷한 항목끼리 묶었어요.</p>
   </div>
 
-  <div class="card">
-    <div class="card__head">
-      <h2 class="card__title">입주 재무설계</h2>
-      <button type="button" class="link-btn" data-act="reset-sim">기본값</button>
-    </div>
-    <div class="fields">
-      ${field('income', '월 가계소득 (세후)', app.scenario.income)}
-      ${field('reserve', '입주 준비금 목표', app.scenario.reserve)}
-      ${monthField('moveInMonth', '입주 예정일', app.scenario.moveInMonth)}
-    </div>
-    <p class="field-hint">준비 기간 <b>${sim.months}개월</b> · ${monthLabelKo(sim.moveInMonth)}까지</p>
+  ${balanceCard(app, mb)}
+</section>`;
+}
 
-    <div class="result ${sim.surplus < 0 ? 'result--warn' : ''}">
-      <div class="result__label">${sim.surplus >= 0 ? '매달 남는 돈' : '매달 모자란 돈'}</div>
-      <div class="result__big ${sim.surplus < 0 ? 'is-neg' : ''}">${won(Math.abs(sim.surplus))}</div>
-      <div class="result__sub">
-        ${resultSub(sim)}
+/* ---------- 월별 남는 돈 ---------- */
+
+function balanceCard(app, mb) {
+  if (!mb.month) {
+    return `
+  <div class="card">
+    <div class="card__head"><h2 class="card__title">월별 남는 돈</h2></div>
+    <p class="tiny muted">기록을 불러오면 달마다 남는 돈을 계산해 드려요.</p>
+  </div>`;
+  }
+
+  const idx = mb.months.indexOf(mb.month);
+  const older = mb.months[idx + 1] || null;   // 목록은 최신 → 과거 순
+  const newer = mb.months[idx - 1] || null;
+  const estimated = mb.saved == null;
+
+  const listed = (mb.entered.length ? mb.entered : mb.months.slice(0, 6)).slice(0, 12);
+  const sumIncome = mb.entered.slice(0, 12).reduce((s, m) => s + Number(app.monthlyIncome[m]), 0);
+  const sumSpend = mb.entered.slice(0, 12).reduce((s, m) => s + (spendOf(app, m)), 0);
+
+  return `
+  <div class="card mi">
+    <div class="card__head">
+      <h2 class="card__title">월별 남는 돈</h2>
+      <span class="tiny muted">가계소득 − 그 달 지출</span>
+    </div>
+
+    <div class="mi-month">
+      <button type="button" class="mi-month__nav" data-act="mi-prev" aria-label="이전 달" ${older ? '' : 'disabled'}>‹</button>
+      <select class="mi-month__sel" id="mi-month" data-mi-month aria-label="볼 달">
+        ${mb.months.map((m) => `<option value="${m}" ${m === mb.month ? 'selected' : ''}>${monthLabelKo(m)}</option>`).join('')}
+      </select>
+      <button type="button" class="mi-month__nav" data-act="mi-next" aria-label="다음 달" ${newer ? '' : 'disabled'}>›</button>
+    </div>
+
+    <div class="field mi-income">
+      <label for="mi-income">월 가계소득 (세후)</label>
+      <div class="field__input">
+        <input id="mi-income" type="number" inputmode="numeric" min="0" step="10" value="${mb.saved == null ? '' : mb.saved}" placeholder="${mb.fallback}" data-mi-income aria-label="월 가계소득 (세후, 만원)">
+        <span class="unit">만원</span>
       </div>
     </div>
+    <p class="field-hint" id="mi-state">
+      ${estimated
+        ? `<span class="mi-state is-empty">미입력</span> · 아직 이 달 소득을 넣지 않아 최근 입력값 <b>${man(mb.fallback * 10000)}</b>으로 계산했어요.`
+        : `<span class="mi-state">입력됨</span> · 입력한 금액은 <b>이 달에만</b> 저장돼요.`}
+    </p>
 
-    <div class="divider" style="margin:14px 0 6px"></div>
-    <div class="kv"><span class="k">월 가계소득</span><b>${won(sim.income)}</b></div>
-    <div class="kv"><span class="k">최근 3개월 경상 생활비</span><b>${won(sim.living)}</b></div>
-    <div class="kv"><span class="k">일회성 큰 지출 (참고)</span><b>${won(sim.oneOff)}</b></div>
-    <div class="kv"><span class="k">입주까지 남은 기간</span><b>${monthLabelKo(sim.moveInMonth)}까지 ${sim.months}개월</b></div>
-    <div class="kv"><span class="k">그동안 모이는 돈</span><b>${sim.surplus > 0 ? man(sim.projected) : '–'}</b></div>
-    <div class="kv"><span class="k">목표까지 매달 필요한 저축</span><b>${sim.needPerMonth == null ? '–' : `월 ${won(sim.needPerMonth)}`}</b></div>
+    <div class="mi-lines">
+      <div class="kv"><span class="k">이 달 가계부 지출</span><b id="mi-spend">${won(mb.spent)}</b></div>
+      <div class="kv"><span class="k">이 달 가계소득</span><b>${won(mb.incomeMan * 10000)}</b></div>
+    </div>
 
-    <ul class="insights">
-      ${insights(sim, ctx).map((t) => `<li><span>${t}</span></li>`).join('')}
-    </ul>
-    <p class="card__note">생활비는 최근 3개월 기록에서 일회성 큰 지출을 뺀 값이에요. 입력값은 이 기기에만 저장돼요.</p>
-  </div>
-</section>`;
+    <div class="result ${mb.left < 0 ? 'result--warn' : ''}">
+      <div class="result__label">지출 후 남는 돈${estimated ? ' (추정)' : ''}</div>
+      <div class="result__big ${mb.left < 0 ? 'is-neg' : ''}" id="mi-left">${won(Math.abs(mb.left))}</div>
+      <div class="result__sub">${balanceSub(mb, estimated)}</div>
+    </div>
+
+    <div class="divider" style="margin:16px 0 10px"></div>
+    <h4 class="mi-table__title">${mb.entered.length ? `소득을 넣은 달 <span>${mb.entered.length}개월</span>` : '최근 달 <span>소득을 넣으면 남는 돈이 쌓여요</span>'}</h4>
+    <div class="mi-table">
+      <div class="mi-table__row mi-table__row--head">
+        <span>월</span><span>소득</span><span>지출</span><span>남는 돈</span>
+      </div>
+      ${listed.map((m) => {
+        const saved = mb.entered.includes(m) ? Number(app.monthlyIncome[m]) : null;
+        const spent = spendOf(app, m);
+        const left = saved == null ? null : Math.round(saved * 10000) - spent;
+        return `
+        <button type="button" class="mi-table__row ${m === mb.month ? 'is-sel' : ''}" data-act="mi-pick" data-month="${m}">
+          <span class="mi-table__m">${shortMonth(m)}</span>
+          <span>${saved == null ? '–' : man(saved * 10000)}</span>
+          <span>${man(spent)}</span>
+          <span class="${left != null && left < 0 ? 'is-neg' : ''}">${left == null ? '–' : man(left)}</span>
+        </button>`;
+      }).join('')}
+      ${mb.entered.length ? `
+      <div class="mi-table__row mi-table__row--sum">
+        <span>합계</span>
+        <span>${man(sumIncome * 10000)}</span>
+        <span>${man(sumSpend)}</span>
+        <span class="${sumIncome * 10000 - sumSpend < 0 ? 'is-neg' : ''}">${man(sumIncome * 10000 - sumSpend)}</span>
+      </div>` : ''}
+    </div>
+    <p class="card__note">소득은 달마다 따로 저장되고, 지출은 그 달 가계부 기록을 그대로 더한 값이에요. 입력한 소득은 백업 파일과 기기 간 연결에 함께 담겨 다른 기기에서도 같은 금액으로 보여요.</p>
+  </div>`;
+}
+
+function spendOf(app, month) {
+  let sum = 0;
+  for (const r of app.rows) if (r.date.slice(0, 7) === month) sum += r.amount;
+  return sum;
+}
+
+function shortMonth(m) {
+  const [y, mm] = m.split('-');
+  return `${y.slice(2)}.${mm}`;
+}
+
+function balanceSub(mb, estimated) {
+  if (mb.left < 0) {
+    return `이 달은 지출이 소득보다 <b>${won(-mb.left)}</b> 많아요.`;
+  }
+  const mine = estimated
+    ? `최근 입력값 ${man(mb.fallback)}을 소득으로 놓고 계산했어요.`
+    : `소득 ${won(mb.incomeMan * 10000)}에서 지출 ${won(mb.spent)}을 뺀 금액이에요.`;
+  return mine;
 }
 
 function diffBadge(r) {
   if (r.ours === 0) return '기록 없음';
   if (!r.std) return '기준 없음';
   return `${r.diff >= 0 ? '+' : '−'}${Math.abs(Math.round((r.rate - 1) * 100))}%`;
-}
-
-function resultSub(sim) {
-  if (sim.months === 0) return '입주 예정일이 지나서 남은 기간이 없어요. 예정일을 다시 골라 주세요.';
-  if (sim.surplus < 0) {
-    return `생활비가 소득보다 매달 <b>${man(-sim.surplus)}</b> 많아서 이대로는 준비금을 모을 수 없어요.`;
-  }
-  const head = sim.surplus === 0
-    ? '소득과 생활비가 같아 매달 모이는 돈이 없어요.'
-    : `${monthLabelKo(sim.moveInMonth)}까지 <b>${sim.months}개월</b> 동안 약 <b>${man(sim.projected)}</b>이 모여요.`;
-  if (!sim.reserve) return head;
-  const tail = sim.gap >= 0
-    ? ` 목표 ${man(sim.reserve)}보다 <b>${man(sim.gap)} 넉넉해요.</b>`
-    : ` 목표 ${man(sim.reserve)}보다 <b>${man(-sim.gap)} 모자라요.</b>`;
-  return head + tail;
-}
-
-function field(key, label, value) {
-  return `
-    <div class="field">
-      <label for="sim-${key}">${label}</label>
-      <div class="field__input">
-        <input id="sim-${key}" type="number" inputmode="numeric" min="0" step="10" value="${value}" data-sim="${key}" aria-label="${label}">
-        <span class="unit">만원</span>
-      </div>
-    </div>`;
-}
-
-function monthField(key, label, value) {
-  return `
-    <div class="field">
-      <label for="sim-${key}">${label}</label>
-      <div class="field__input">
-        <input id="sim-${key}" class="field__month" type="month" min="2020-01" max="2099-12" value="${esc(value)}" data-sim="${key}" aria-label="${label}">
-      </div>
-    </div>`;
-}
-
-function insights(sim, ctx) {
-  const out = [];
-  out.push(`최근 3개월 기준 경상 생활비는 월 <b>${man(sim.living)}</b>, 일회성 큰 지출은 월 <b>${man(sim.oneOff)}</b>이에요.`);
-
-  if (sim.surplus > 0) {
-    out.push(`소득에서 생활비를 빼면 매달 <b>${man(sim.surplus)}</b>이 남아요.`);
-  } else if (sim.surplus < 0) {
-    out.push(`지금 구조로는 매달 <b>${man(-sim.surplus)}</b>이 모자라요. 일회성 지출을 먼저 정리해야 해요.`);
-  }
-
-  if (sim.months > 0 && sim.surplus > 0 && sim.coverage != null) {
-    const pctCoverage = Math.round(sim.coverage * 100);
-    out.push(sim.gap >= 0
-      ? `${sim.months}개월 뒤에는 목표의 <b>${pctCoverage}%</b>가 모여요. 매달 ${man(sim.needPerMonth)}씩 떼어 두면 딱 맞아요.`
-      : `${sim.months}개월 뒤에는 목표의 <b>${pctCoverage}%</b>만 모여요. 목표까지 매달 <b>${man(sim.needPerMonth)}</b>이 필요해요.`);
-  }
-
-  if (sim.oneOff > sim.living * 0.3) {
-    out.push('일회성 큰 지출이 경상 생활비의 30%를 넘어요. 큰 지출이 몰리는 달은 적립을 잠시 멈추는 계획이 안전해요.');
-  }
-  return out;
 }
