@@ -1,7 +1,8 @@
 /* 우리집 가계부 — 앱 껍데기만 캐시합니다.
    사용자가 불러온 기록은 브라우저 저장소(IndexedDB)에 있고, 여기에는 남기지 않습니다.
-   #s= 연결 링크는 주소의 해시(#)라 서버로 가지 않고, 동기화 요청은 다른 출처라 여기서 건드리지 않습니다. */
-var CACHE = 'couple-ledger-v1.3.0';
+   #s= 연결 링크는 주소의 해시(#)라 서버로 가지 않고, 동기화 요청은 다른 출처라 여기서 건드리지 않습니다.
+   v1.3.1: 껍데기 파일도 네트워크 먼저(no-cache)로 받아, 온라인일 때는 항상 새로 배포된 버전이 바로 뜨게 했습니다. */
+var CACHE = 'couple-ledger-v1.3.1';
 var ASSETS = [
   './',
   './index.html',
@@ -46,29 +47,24 @@ self.addEventListener('fetch', function (e) {
   var url = new URL(req.url);
   if (url.origin !== location.origin) return;   // 동기화 요청은 브라우저가 그대로 보낸다
 
-  if (req.mode === 'navigate') {
-    // 새로고침·#s= 링크 진입은 항상 네트워크 먼저. 오프라인이면 마지막 껍데기로.
-    e.respondWith(
-      fetch(req).catch(function () {
-        return caches.match('./index.html').then(function (hit) {
-          return hit || caches.match('./');
-        });
-      })
-    );
-    return;
-  }
-
-  // 껍데기 파일: 캐시를 바로 주고, 뒤에서 새 버전으로 바꿔 둔다.
+  // 껍데기 파일 전체: 네트워크 먼저(캐시 무시하고 서버 확인) → 받은 것으로 캐시 갱신 → 오프라인이면 캐시로.
   e.respondWith(
-    caches.match(req).then(function (hit) {
-      var net = fetch(req).then(function (res) {
-        if (res && res.ok) {
-          var copy = res.clone();
-          caches.open(CACHE).then(function (c) { c.put(req, copy); }).catch(function () {});
+    fetch(req, { cache: 'no-cache' }).then(function (res) {
+      if (res && res.ok) {
+        var copy = res.clone();
+        caches.open(CACHE).then(function (c) { c.put(req, copy); }).catch(function () {});
+      }
+      return res;
+    }).catch(function () {
+      return caches.match(req).then(function (hit) {
+        if (hit) return hit;
+        if (req.mode === 'navigate') {
+          return caches.match('./index.html').then(function (fallback) {
+            return fallback || caches.match('./');
+          });
         }
-        return res;
-      }).catch(function () { return hit; });
-      return hit || net;
+        return hit;
+      });
     })
   );
 });
