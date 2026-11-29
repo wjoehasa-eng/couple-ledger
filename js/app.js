@@ -1068,7 +1068,8 @@ document.addEventListener('click', (e) => {
       saveSecretRows();
       applySecretRows();
       render();
-      scheduleSecretPush();
+      /* 마지막 한 건을 지우면 시트도 빈 상태가 되도록 한다(사용자가 직접 지운 경우만) */
+      scheduleSecretPush({ forceEmpty: app.secretRows.length === 0 });
       openSecretSheet({ date: $('#secDate') ? $('#secDate').value : '', cat: $('#secCat') ? $('#secCat').value : '' });
       toast('잠금 항목에서 지웠어요');
     }
