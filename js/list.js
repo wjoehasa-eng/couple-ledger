@@ -1,19 +1,33 @@
-/* 내역 — 검색·필터·정렬 + 데이터 관리 */
-import { won, man, esc, dateLabel, dowLabel, colorAt } from './util.js';
+/* 내역 — 검색·기간·필터·정렬 + 데이터 관리 */
+import { PERIODS, dataBounds, periodRange, filterRange, summarize, isMonth } from './analytics.js';
+import { won, man, esc, dateLabel, dowLabel, colorAt, monthLabel, monthLabelKo, monthSpanList } from './util.js';
 
 function optionList(values, selected, allLabel) {
   return `<option value="">${allLabel}</option>` + values.map((v) =>
     `<option value="${esc(v)}" ${v === selected ? 'selected' : ''}>${esc(v)}</option>`).join('');
 }
 
+/** 내역 기간 칩이 켜져 있을 때(월별 선택이 비어 있을 때)의 범위. 없으면 from/to = null */
+export function listPeriodRange(app) {
+  const f = app.list;
+  if (!f.period || f.month) return { from: null, to: null };
+  const bounds = dataBounds(app.rows);
+  if (!bounds.max) return { from: null, to: null };
+  return periodRange(f.period, bounds, f.custom);
+}
+
 export function filterRows(app) {
   const f = app.list;
-  const q = f.q.trim().toLowerCase();
+  const q = (f.q || '').trim().toLowerCase();
+  const span = listPeriodRange(app);
   let rows = app.rows.filter((r) => {
+    const m = r.date.slice(0, 7);
+    // 기간 칩이 켜져 있으면 그 범위만, 월별 선택이 있으면 그 달만 본다
+    if (span.from && span.to && (m < span.from || m > span.to)) return false;
+    if (f.month && m !== f.month) return false;
     if (f.subject && r.subject !== f.subject) return false;
     if (f.writer && r.writer !== f.writer) return false;
     if (f.category && r.category !== f.category) return false;
-    if (f.month && r.date.slice(0, 7) !== f.month) return false;
     if (q) {
       const hay = (r.memo + ' ' + r.category + ' ' + r.subject + ' ' + r.writer).toLowerCase();
       if (!hay.includes(q)) return false;
@@ -93,6 +107,9 @@ export function listView(app) {
   const subjects = [...new Set(app.rows.map((r) => r.subject).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const writers = [...new Set(app.rows.map((r) => r.writer).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const f = app.list;
+  const period = f.month ? '' : (f.period || '');
+  const span = listPeriodRange(app);
+  const bounds = dataBounds(app.rows);
   const total = app.rows.length;
   const lastExport = app.meta.lastExportAt ? new Date(app.meta.lastExportAt) : null;
   const isDemo = !!app.meta.demo;
@@ -100,6 +117,11 @@ export function listView(app) {
   return `
 <section class="screen">
   <div class="filters">
+    <div class="seg seg--five" role="tablist" aria-label="내역 기간">
+      ${PERIODS.map((p) => `<button type="button" class="seg__btn ${period === p.id ? 'is-active' : ''}" data-listperiod="${p.id}" role="tab" aria-selected="${period === p.id}">${p.label}</button>`).join('')}
+    </div>
+    ${period === 'CUSTOM' ? listRangePicker(bounds, span) : ''}
+    ${span.from && span.to ? `<p class="filters__meta">${monthLabel(span.from)} – ${monthLabel(span.to)} · ${summarize(filterRange(app.rows, span.from, span.to)).months}개월</p>` : ''}
     <div class="search">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
       <input type="search" placeholder="메모·카테고리·주체 검색" value="${esc(f.q)}" data-search aria-label="내역 검색">
@@ -113,7 +135,7 @@ export function listView(app) {
     <div class="chiprow">
       <button type="button" class="chip ${f.sort === 'date' ? 'is-on' : 'chip--ghost'}" data-sort="date">최신순</button>
       <button type="button" class="chip ${f.sort === 'amount' ? 'is-on' : 'chip--ghost'}" data-sort="amount">금액 큰 순</button>
-      ${(f.q || f.month || f.subject || f.writer || f.category) ? '<button type="button" class="chip chip--ghost" data-act="filter-reset">필터 초기화</button>' : ''}
+      ${(f.q || f.month || f.subject || f.writer || f.category || (f.period && f.period !== 'ALL')) ? '<button type="button" class="chip chip--ghost" data-act="filter-reset">필터 초기화</button>' : ''}
     </div>
   </div>
 
@@ -138,4 +160,19 @@ export function listView(app) {
     <p class="card__note">불러온 기록은 이 브라우저 안에만 저장돼요. 기기를 바꾸기 전에 백업을 내려받아 두세요. 같은 파일을 다시 올려도 중복으로 쌓이지 않아요.</p>
   </div>
 </section>`;
+}
+
+/** 기간 지정 — 홈·패턴의 기간 막대와 같은 모양의 시작 달 ~ 끝 달 선택기 */
+function listRangePicker(bounds, span) {
+  if (!isMonth(bounds.min) || !isMonth(bounds.max)) return '';
+  const list = monthSpanList(bounds.min, bounds.max);
+  const from = isMonth(span.from) ? span.from : bounds.max;
+  const to = isMonth(span.to) ? span.to : bounds.max;
+  const opts = (sel) => list.map((m) => `<option value="${m}" ${m === sel ? 'selected' : ''}>${monthLabelKo(m)}</option>`).join('');
+  return `
+    <div class="rangebar" role="group" aria-label="내역 기간 직접 지정">
+      <select id="list-range-from" class="rangebar__sel" data-listrange="from" aria-label="시작 달">${opts(from)}</select>
+      <span class="rangebar__dash" aria-hidden="true">~</span>
+      <select id="list-range-to" class="rangebar__sel" data-listrange="to" aria-label="끝 달">${opts(to)}</select>
+    </div>`;
 }

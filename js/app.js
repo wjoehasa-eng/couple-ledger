@@ -3,11 +3,11 @@ import { loadAll, mergeRows, clearTx, getMeta, setMeta, buildBackup, sanitizeInc
 import { parseCsv, parseBackup } from './csv.js';
 import { buildDemoRows } from './demo.js';
 import { homeView } from './home.js';
-import { patternView } from './pattern.js';
+import { patternView, sortRecurring } from './pattern.js';
 import { diagnosisView } from './diagnosis.js';
-import { listView, listBody } from './list.js';
+import { listView, listBody, filterRows } from './list.js';
 import { getSyncUrl, captureFromLocation, buildSyncLink, pullSync, pushSync, clearSyncUrl } from './sync.js';
-import { dataBounds, normalizeCustomRange, monthlyBalance, isMonth } from './analytics.js';
+import { dataBounds, normalizeCustomRange, monthlyBalance, isMonth, recurringStats } from './analytics.js';
 import { KRW, won, man, esc, download, debounce } from './util.js';
 
 /* 화면 선택 취향은 이 기기의 localStorage에만 남긴다 (기록이 아니라 보기 설정) */
@@ -139,6 +139,11 @@ function resetBench(key, id) {
   writeJson(LS_BENCH_CUSTOM, Object.keys(custom).length ? custom : null);
 }
 
+/** 내역 화면의 필터·정렬 상태 — 초기화할 때도 이 모양을 쓴다 */
+function defaultListState() {
+  return { q: '', subject: '', writer: '', category: '', month: '', period: 'ALL', custom: null, sort: 'date', limit: 100 };
+}
+
 const app = {
   rows: [],
   baseRows: [],
@@ -163,7 +168,8 @@ const app = {
   openRec: null,
   catAll: false,
   recOpen: false,
-  list: { q: '', subject: '', writer: '', category: '', month: '', sort: 'date', limit: 100 },
+  recSort: 'months',
+  list: defaultListState(),
   syncUrl: null,
   syncOk: false,
   syncError: null,
@@ -189,6 +195,21 @@ function applyRange(key, raw, commit) {
   app.custom = normalizeCustomRange(next, bounds);
   writeJson(LS_RANGE, app.custom);
   persistMeta();
+  render();
+}
+
+/** 내역 기간 지정 달 바꾸기 — 방금 고른 쪽을 기준으로 from <= to를 맞춘다 */
+function applyListRange(key, raw) {
+  const bounds = dataBounds(app.rows);
+  if (!isMonth(raw)) return;
+  const next = { ...normalizeCustomRange(app.list.custom, bounds) };
+  next[key] = raw;
+  if (key === 'from' && next.from > next.to) next.to = next.from;
+  if (key === 'to' && next.to < next.from) next.from = next.to;
+  app.list.custom = normalizeCustomRange(next, bounds);
+  app.list.period = 'CUSTOM';
+  app.list.month = '';
+  app.list.limit = 100;
   render();
 }
 
@@ -651,7 +672,7 @@ function confirmClear() {
       applySecretRows();
       await setMeta({ demo: false });
       app.meta.demo = false;
-      app.list = { q: '', subject: '', writer: '', category: '', month: '', sort: 'date', limit: 100 };
+      app.list = defaultListState();
       render();
       toast('기록을 모두 지웠어요');
     },
@@ -732,6 +753,26 @@ document.addEventListener('click', (e) => {
   if (sortBtn) {
     app.list.sort = sortBtn.dataset.sort;
     app.list.limit = 100;
+    render();
+    return;
+  }
+
+  // 내역 기간 칩 — 고르면 월별 선택은 '전체 월'로 돌아간다
+  const listPeriodBtn = e.target.closest('[data-listperiod]');
+  if (listPeriodBtn) {
+    const id = listPeriodBtn.dataset.listperiod;
+    if (id === 'CUSTOM') app.list.custom = normalizeCustomRange(app.list.custom, dataBounds(app.rows));
+    app.list.period = id;
+    app.list.month = '';
+    app.list.limit = 100;
+    render();
+    return;
+  }
+
+  // 반복 지출 정렬 기준
+  const recSortBtn = e.target.closest('[data-recsort]');
+  if (recSortBtn) {
+    app.recSort = recSortBtn.dataset.recsort;
     render();
     return;
   }
@@ -856,7 +897,7 @@ document.addEventListener('click', (e) => {
       const body = $('#listBody');
       if (body) body.innerHTML = listBody(app);
     } else if (a === 'filter-reset') {
-      app.list = { ...app.list, q: '', subject: '', writer: '', category: '', month: '', limit: 100 };
+      app.list = { ...defaultListState(), sort: app.list.sort };
       render();
     }
   }
@@ -881,6 +922,10 @@ document.addEventListener('input', (e) => {
   }
   if (t.matches('[data-range]')) {
     applyRange(t.dataset.range === 'to' ? 'to' : 'from', t.value, false);
+    return;
+  }
+  if (t.matches('[data-listrange]')) {
+    applyListRange(t.dataset.listrange === 'to' ? 'to' : 'from', t.value);
     return;
   }
   if (t.matches('[data-mi-income]')) {
@@ -916,12 +961,22 @@ document.addEventListener('change', (e) => {
     applyRange(t.dataset.range === 'to' ? 'to' : 'from', t.value, true);
     return;
   }
+  if (t.matches('[data-listrange]')) {
+    applyListRange(t.dataset.listrange === 'to' ? 'to' : 'from', t.value);
+    return;
+  }
   if (t.matches('[data-mi-month]')) {
     if (isMonth(t.value)) { app.incomeMonth = t.value; render(); }
     return;
   }
   if (t.matches('[data-filter]')) {
-    app.list[t.dataset.filter] = t.value;
+    const key = t.dataset.filter;
+    app.list[key] = t.value;
+    if (key === 'month') {
+      // 달을 고르면 기간 칩은 꺼지고, '전체 월'로 돌리면 기간은 전체로 돌아간다
+      if (t.value) app.list.period = '';
+      else if (!app.list.period) app.list.period = 'ALL';
+    }
     app.list.limit = 100;
     render();
   }
@@ -1037,6 +1092,9 @@ window.__ledger = {
     return { bounds: b, month: mb.month, income: mb.incomeMan, saved: mb.saved, spent: mb.spent, left: mb.left, months: mb.months.length };
   },
   sync: () => ({ url: app.syncUrl, ok: app.syncOk, error: app.syncError, at: app.syncAt, stats: app.syncStats }),
+  rec: () => sortRecurring(recurringStats(app.rows, app.catMode === 'clean' ? 'clean' : 'raw'), app.recSort)
+    .map((r) => ({ memo: r.memo, months: r.months, count: r.count, total: r.total, monthlyAvg: Math.round(r.monthlyAvg), last: r.last })),
+  list: () => ({ ...app.list, shown: filterRows(app).length, sum: filterRows(app).reduce((s, r) => s + r.amount, 0) }),
   totals() {
     const total = app.rows.reduce((s, r) => s + r.amount, 0);
     const months = new Set(app.rows.map((r) => r.date.slice(0, 7)));

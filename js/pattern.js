@@ -5,6 +5,32 @@ import { periodBar } from './periodbar.js';
 
 const DOW = ['일', '월', '화', '수', '목', '금', '토'];
 
+/** 반복 지출 정렬 기준 — 첫 번째(개월 많은 순)가 예전 기본 정렬이다. */
+export const REC_SORTS = [
+  { id: 'months', label: '개월 많은 순' },
+  { id: 'monthly', label: '월 평균 큰 순' },
+  { id: 'total', label: '총액 큰 순' },
+  { id: 'count', label: '횟수 많은 순' },
+  { id: 'recent', label: '최근 순' },
+];
+
+export function recSortId(raw) {
+  return REC_SORTS.some((s) => s.id === raw) ? raw : 'months';
+}
+
+/** 반복 지출 목록을 고른 기준으로 다시 정렬한다. 같은 값이면 금액·개월 수로 한 번 더 가른다. */
+export function sortRecurring(list, mode = 'months') {
+  const arr = list.slice();
+  const recent = (a, b) => (a.last === b.last ? 0 : (a.last < b.last ? 1 : -1));
+  switch (recSortId(mode)) {
+    case 'monthly': return arr.sort((a, b) => b.monthlyAvg - a.monthlyAvg || b.total - a.total);
+    case 'total': return arr.sort((a, b) => b.total - a.total || b.months - a.months);
+    case 'count': return arr.sort((a, b) => b.count - a.count || b.total - a.total);
+    case 'recent': return arr.sort((a, b) => recent(a, b) || b.total - a.total);
+    default: return arr.sort((a, b) => b.months - a.months || b.total - a.total);
+  }
+}
+
 export function patternView(app) {
   const rows = app.rows;
   const bounds = dataBounds(rows);
@@ -18,7 +44,8 @@ export function patternView(app) {
   const yoy = yoyStats(rows);
   const wd = weekdayStats(range);
   const mp = monthPartStats(range);
-  const rec = recurringStats(rows, catMode);
+  const recSort = recSortId(app.recSort);
+  const rec = sortRecurring(recurringStats(rows, catMode), recSort);
   const maxCat = Math.max(1, cats[0] ? cats[0].total : 1);
   const maxWd = Math.max(1, ...wd.avg);
   const recShown = app.recOpen ? rec : rec.slice(0, 8);
@@ -150,8 +177,12 @@ export function patternView(app) {
       <h2 class="card__title">반복 지출</h2>
       <span class="tiny muted">${catMode === 'clean' ? '브랜드·품목으로 묶음' : '3개월 이상 반복'}</span>
     </div>
+    ${rec.length > 1 ? `
+    <div class="chiprow rec__sorts" role="group" aria-label="반복 지출 정렬 기준">
+      ${REC_SORTS.map((s) => `<button type="button" class="chip ${recSort === s.id ? 'is-on' : 'chip--ghost'}" data-recsort="${s.id}" aria-pressed="${recSort === s.id}">${s.label}</button>`).join('')}
+    </div>` : ''}
     <div class="rec">
-      ${recShown.map((r) => recRow(r, app, catMode)).join('') || '<p class="tiny muted">반복되는 지출을 찾지 못했어요.</p>'}
+      ${recShown.map((r) => recRow(r, app, catMode, recSort)).join('') || '<p class="tiny muted">반복되는 지출을 찾지 못했어요.</p>'}
     </div>
     ${rec.length > 8 ? `<button type="button" class="more-btn" data-act="rec-more">${app.recOpen ? '접기' : `전체 ${rec.length}개 보기`}</button>` : ''}
     <p class="card__note">${catMode === 'clean'
@@ -162,7 +193,7 @@ export function patternView(app) {
 }
 
 /** 반복 지출 한 줄 — 피클 정리에서는 누르면 원래 메모가 펼쳐진다 */
-function recRow(r, app, catMode) {
+function recRow(r, app, catMode, recSort = 'months') {
   const body = `
     <div class="rec__main">
       <div class="rec__memo-row">
@@ -174,6 +205,7 @@ function recRow(r, app, catMode) {
     <div class="rec__amt">
       <b>월 ${man(r.monthlyAvg)}</b>
       <span><span class="badge ${r.label === '매월' ? '' : 'badge--gray'}">${r.label}</span></span>
+      <span class="rec__total ${recSort === 'total' ? 'is-strong' : ''}">총 ${man(r.total)}</span>
     </div>`;
 
   if (catMode !== 'clean') return `<div class="rec__row">${body}</div>`;
