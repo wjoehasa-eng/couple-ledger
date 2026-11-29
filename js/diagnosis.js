@@ -7,8 +7,10 @@ const PENCIL = '<svg class="pill-ic" viewBox="0 0 16 16" fill="none" aria-hidden
 export function diagnosisView(app) {
   const benchKey = app.bench === 'preschool' ? 'preschool' : 'all4';
   const bench = BENCHMARKS[benchKey];
-  const edit = !!app.benchEdit;
-  const cmp = benchmarkCompare(app.rows, 12, benchKey, app.benchCustom);
+  // 4인 전체 평균은 국가데이터처 공식 통계라 고칠 수 없다 — 수정은 '내 목표 기준'에서만.
+  const editable = benchKey === 'preschool';
+  const edit = editable && !!app.benchEdit;
+  const cmp = benchmarkCompare(app.rows, 12, benchKey, editable ? app.benchCustom : null);
   const maxBench = Math.max(...cmp.rows.map((r) => Math.max(r.ours, r.std)), 1);
   const totalRate = cmp.stdTotal ? cmp.oursTotal / cmp.stdTotal : 0;
   const mb = monthlyBalance(app.rows, app.monthlyIncome, app.incomeMonth);
@@ -18,18 +20,18 @@ export function diagnosisView(app) {
   <div class="card">
     <div class="card__head">
       <h2 class="card__title">대한민국 소비지표 비교</h2>
-      <div class="head-actions">
+      ${editable ? `<div class="head-actions">
         ${edit
           ? `<button type="button" class="pill-btn pill-btn--ghost" data-act="bench-reset">초기화</button>
              <button type="button" class="pill-btn pill-btn--primary" data-act="bench-edit">완료</button>`
-          : `<button type="button" class="pill-btn ${benchKey === 'preschool' ? 'pill-btn--primary' : 'pill-btn--tint'}" data-act="bench-edit" aria-label="기준 수정">${PENCIL}기준 수정</button>`}
-      </div>
+          : `<button type="button" class="pill-btn pill-btn--primary" data-act="bench-edit" aria-label="기준 수정">${PENCIL}기준 수정</button>`}
+      </div>` : ''}
     </div>
     <div class="seg seg--sm" role="group" aria-label="비교 기준">
       <button type="button" class="seg__btn ${benchKey === 'all4' ? 'is-active' : ''}" data-bench="all4" aria-pressed="${benchKey === 'all4'}">4인 전체 평균</button>
       <button type="button" class="seg__btn ${benchKey === 'preschool' ? 'is-active' : ''}" data-bench="preschool" aria-pressed="${benchKey === 'preschool'}">내 목표 기준</button>
     </div>
-    <p class="cat-mode-note">${cmp.customized && !edit ? '<span class="badge">수정한 기준</span> ' : ''}최근 12개월 월평균과 비교해요.${edit ? ' 항목별 기준값을 만원 단위로 고치면 합계·비율이 바로 다시 계산돼요.' : ' 기준 금액을 누르면 항목별로 고칠 수 있어요.'}</p>
+    <p class="cat-mode-note">${cmp.customized && !edit ? '<span class="badge">수정한 기준</span> ' : ''}최근 12개월 월평균과 비교해요.${edit ? ' 항목별 기준값을 만원 단위로 고치면 합계·비율이 바로 다시 계산돼요.' : editable ? ' 기준 금액을 누르면 항목별로 고칠 수 있어요.' : ' 국가데이터처 공식 통계라 기준 금액은 고칠 수 없어요.'}</p>
     <div class="result">
       <div class="result__label">${esc(bench.short)} 대비</div>
       <div class="result__big">${totalRate ? Math.round(totalRate * 100) + '%' : '–'}</div>
@@ -58,9 +60,11 @@ export function diagnosisView(app) {
                  <span>만원</span>
                  <button type="button" class="mini-reset" data-act="bench-reset-item" data-benchid="${esc(r.id)}" aria-label="${esc(r.name)} 기준 초기화">초기화</button>
                </div>`
-            : `<button type="button" class="bench__std bench__std--tap" data-act="bench-edit-row" data-benchid="${esc(r.id)}" aria-label="${esc(r.name)} 기준 수정">
+            : editable
+            ? `<button type="button" class="bench__std bench__std--tap" data-act="bench-edit-row" data-benchid="${esc(r.id)}" aria-label="${esc(r.name)} 기준 수정">
                  기준 ${man(r.std)}${r.edited ? ` · 기본 ${man(r.defaultStd)}` : ''}<span class="bench__pencil">${PENCIL}</span>
-               </button>`}
+               </button>`
+            : `<span class="bench__std bench__std--ro">기준 ${man(r.std)}</span>`}
         </div>`).join('')}
     </div>
 

@@ -73,6 +73,7 @@ function writeChoice(key, value) {
 
 /* 소비지표 기준값 수정 — 고친 값은 이 기기 localStorage에만 남긴다 */
 function setBenchValue(key, id, value) {
+  if (key !== 'preschool') return;   // 4인 전체 평균(공식 통계)은 고칠 수 없다
   const custom = { ...(app.benchCustom || {}) };
   custom[key] = { ...(custom[key] || {}), [id]: value };
   app.benchCustom = custom;
@@ -586,6 +587,7 @@ document.addEventListener('click', (e) => {
   const benchBtn = e.target.closest('[data-bench]');
   if (benchBtn) {
     app.bench = benchBtn.dataset.bench === 'preschool' ? 'preschool' : 'all4';
+    if (app.bench !== 'preschool') app.benchEdit = false;   // 4인 전체 평균은 공식 통계라 수정 모드를 열지 않는다
     writeChoice(LS_BENCH, app.bench);
     render();
     return;
@@ -635,11 +637,13 @@ document.addEventListener('click', (e) => {
       render();
     }
     else if (a === 'bench-edit') {
+      if (app.bench !== 'preschool') return;
       app.benchEdit = !app.benchEdit;
       render();
       if (!app.benchEdit && app.benchCustom && Object.keys(app.benchCustom).length) toast('기준을 저장했어요', 'ok');
     }
     else if (a === 'bench-edit-row') {
+      if (app.bench !== 'preschool') return;
       app.benchEdit = true;
       render();
       const el = document.getElementById('bench-std-' + actEl.dataset.benchid);
@@ -711,6 +715,7 @@ document.addEventListener('input', (e) => {
     return;
   }
   if (t.matches('[data-benchstd]')) {
+    if (app.bench !== 'preschool') return;
     const raw = String(t.value == null ? '' : t.value).trim();
     if (!raw) return;
     const v = Number(raw.replace(',', '.'));
