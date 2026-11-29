@@ -78,6 +78,20 @@ b, strong { font-weight: 700; }
   box-shadow: inset 0 0 0 1px var(--line);
 }
 .pill-btn:active { transform: scale(0.97); }
+/* 잠금 항목 — 아이콘만 있는 버튼(글자 없음). 켜져 있으면 옅은 파란 테두리 */
+.icon-btn {
+  width: 32px; height: 32px; flex: 0 0 auto; border-radius: 10px;
+  background: var(--card); color: var(--muted);
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: inset 0 0 0 1px rgba(25, 31, 40, 0.06);
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.icon-btn svg { width: 17px; height: 17px; }
+.icon-btn:active { transform: scale(0.95); }
+.icon-btn.is-on {
+  background: var(--blue-weak); color: var(--blue-deep);
+  box-shadow: inset 0 0 0 1px rgba(49, 130, 246, 0.28);
+}
 .demo-tag {
   height: 24px; padding: 0 9px; border-radius: 8px;
   background: var(--warn-weak); color: #B4530A;
@@ -595,6 +609,58 @@ input[type="range"]::-moz-range-thumb {
   width: 100%; height: 50px; border-radius: 14px; background: #F2F4F6;
   font-size: 15px; font-weight: 700; color: var(--ink-2); margin-top: 10px;
 }
+
+/* ---------- 잠금 항목 시트 ---------- */
+.sheet--tall { max-height: 92vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.sheet__sub { font-size: 12px; color: var(--muted); padding: 0 4px 10px; margin: 0; line-height: 1.5; }
+.secret-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 13px 14px; border-radius: 16px; background: #F7F8FA; margin: 2px 0 14px;
+}
+.secret-toggle b { font-size: 14.5px; font-weight: 700; display: block; }
+.secret-toggle span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+.switch {
+  width: 46px; height: 28px; flex: 0 0 auto; border-radius: 999px;
+  background: #D5DAE0; position: relative; transition: background .15s ease;
+}
+.switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(17, 24, 39, .18);
+  transition: transform .15s ease;
+}
+.switch.is-on { background: var(--blue); }
+.switch.is-on::after { transform: translateX(18px); }
+.secret-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.secret-form .fs { display: flex; flex-direction: column; min-width: 0; }
+.secret-form .fs--full { grid-column: 1 / -1; }
+.secret-form label { font-size: 11px; font-weight: 700; color: var(--muted); margin: 0 0 4px 2px; }
+.secret-form input, .secret-form select {
+  width: 100%; height: 42px; border: 0; border-radius: 12px; background: #F2F4F6;
+  padding: 0 12px; font-size: 14px; font-weight: 600; color: var(--ink); outline: none;
+  font-variant-numeric: tabular-nums;
+}
+.secret-form input:focus, .secret-form select:focus { background: var(--blue-weak); color: var(--blue-deep); }
+.secret-add {
+  width: 100%; height: 46px; border-radius: 14px; background: var(--blue); color: #fff;
+  font-size: 15px; font-weight: 700; margin-top: 4px;
+}
+.secret-add:active { background: var(--blue-deep); }
+.secret-sum { display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 6px; }
+.secret-sum b { font-size: 14px; font-weight: 700; }
+.secret-sum .n { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.secret-list { max-height: 32vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.secret-row { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-top: 1px solid var(--line-weak); }
+.secret-row .d { width: 60px; flex: 0 0 auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.secret-row .t { flex: 1; min-width: 0; }
+.secret-row .t b { display: block; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.secret-row .t span { font-size: 11.5px; color: var(--muted); }
+.secret-row .a { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.secret-row .x {
+  width: 28px; height: 28px; flex: 0 0 auto; border-radius: 8px; background: #F7F8FA;
+  color: var(--muted-2); font-size: 16px; line-height: 1; display: flex; align-items: center; justify-content: center;
+}
+.secret-row .x:active { background: #EEF1F4; }
+.secret-empty { font-size: 12.5px; color: var(--muted); padding: 6px 4px 0; line-height: 1.5; }
 .modal {
   width: calc(100% - 40px); max-width: 360px; background: #fff; border-radius: 22px;
   padding: 24px 20px 18px; margin: auto;

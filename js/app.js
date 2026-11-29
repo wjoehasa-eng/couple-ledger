@@ -16,6 +16,9 @@ const LS_CAT = 'couple_ledger_catmode_v1';
 const LS_BENCH_CUSTOM = 'couple_ledger_bench_custom_v1';
 const LS_RANGE = 'couple_ledger_period_range_v1';
 const LS_INCOME = 'couple_ledger_monthly_income_v1';
+/* 잠금 항목 — 이 기기 localStorage에만 둔다. 백업·동기화(#s=)에는 절대 담지 않는다. */
+const LS_SECRET_ROWS = 'couple_ledger_secret_rows_v1';
+const LS_SECRET_ACTIVE = 'couple_ledger_secret_active_v1';
 
 function readJson(key) {
   try {
@@ -46,6 +49,48 @@ function readBenchCustom() {
     if (Object.keys(set).length) out[key] = set;
   }
   return out;
+}
+
+/** 잠금 항목 읽기 — 기기에 저장된 것만. 형식이 깨진 줄은 버린다. */
+function readSecretRows() {
+  const raw = readJson(LS_SECRET_ROWS);
+  const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.rows) ? raw.rows : []);
+  const out = [];
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    if (!isMonth(String(r.date || '').slice(0, 7)) || String(r.date).length !== 10) continue;
+    const amount = Math.round(Number(r.amount));
+    if (!isFinite(amount) || amount <= 0) continue;
+    out.push({
+      id: String(r.id || ('s' + out.length + Date.now())),
+      date: String(r.date),
+      amount,
+      category: String(r.category || '기타'),
+      memo: String(r.memo || ''),
+      subject: '',
+      writer: '',
+      secret: true,
+    });
+  }
+  return out;
+}
+
+function saveSecretRows() {
+  writeJson(LS_SECRET_ROWS, app.secretRows);
+}
+
+function readSecretActive() {
+  try { return localStorage.getItem(LS_SECRET_ACTIVE) === '1'; } catch (e) { return false; }
+}
+
+function writeSecretActive(on) {
+  try { localStorage.setItem(LS_SECRET_ACTIVE, on ? '1' : '0'); } catch (e) {}
+}
+
+/** 화면이 보는 app.rows = 평소 기록 + (스위치를 켴 때만) 잠금 항목 */
+function applySecretRows() {
+  const base = app.baseRows || [];
+  app.rows = app.secretActive && app.secretRows.length ? base.concat(app.secretRows) : base;
 }
 
 /** 기간 지정 값 — { from: 'YYYY-MM', to: 'YYYY-MM' } */
@@ -96,6 +141,9 @@ function resetBench(key, id) {
 
 const app = {
   rows: [],
+  baseRows: [],
+  secretRows: [],
+  secretActive: false,
   meta: {},
   tab: 'home',
   period: 'ALL',
@@ -103,6 +151,8 @@ const app = {
   bench: readChoice(LS_BENCH, 'all4', ['all4', 'preschool']),
   catMode: readChoice(LS_CAT, 'raw', ['raw', 'clean']),
   benchCustom: readBenchCustom(),
+  secretRows: readSecretRows(),
+  secretActive: readSecretActive(),
   benchEdit: false,
   custom: readRange(),
   monthlyIncome: readIncome(),
@@ -193,6 +243,7 @@ const tabbar = $('#tabbar');
 const overlay = $('#overlayRoot');
 const toastEl = $('#toast');
 const demoTag = $('#demoTag');
+const btnSecret = $('#btnSecret');
 
 /* ---------- render ---------- */
 function render() {
@@ -201,6 +252,8 @@ function render() {
 
   titleEl.textContent = TITLES[app.tab] || '우리집 가계부';
   demoTag.hidden = !app.meta.demo;
+  btnSecret.classList.toggle('is-on', !!app.secretActive);
+  btnSecret.setAttribute('aria-pressed', app.secretActive ? 'true' : 'false');
   [...tabbar.querySelectorAll('[data-tab]')].forEach((b) => {
     const on = b.dataset.tab === app.tab;
     b.classList.toggle('is-active', on);
@@ -304,6 +357,99 @@ function openSheet() {
   document.body.classList.add('is-locked');
 }
 
+/* ---------- 잠금 항목 (비밀지출) ----------
+   이 기기 localStorage에만 둔다. 백업 파일·연결 링크(#s=)·동기화에는 담지 않는다. */
+function todayISO() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function secretCategories() {
+  const counts = new Map();
+  for (const r of (app.baseRows || [])) counts.set(r.category, (counts.get(r.category) || 0) + 1);
+  for (const r of app.secretRows) if (!counts.has(r.category)) counts.set(r.category, 0);
+  const cats = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
+  for (const extra of ['식비', '카페', '생필품', '교통', '쇼핑', '취미', '기타']) {
+    if (!cats.includes(extra)) cats.push(extra);
+  }
+  return cats;
+}
+
+function openSecretSheet(prefill) {
+  const on = !!app.secretActive;
+  const rows = app.secretRows.slice().sort((a, b) => (a.date === b.date ? 0 : (a.date < b.date ? 1 : -1)));
+  const total = rows.reduce((s, r) => s + r.amount, 0);
+  const cats = secretCategories();
+  const date = (prefill && prefill.date) || todayISO();
+  const cat = (prefill && prefill.cat) || (cats.includes('식비') ? '식비' : cats[0]);
+  const amount = (prefill && prefill.amount) || '';
+  const memo = (prefill && prefill.memo) || '';
+
+  overlay.innerHTML = `
+    <div class="dim" data-close="1">
+      <div class="sheet sheet--tall" role="dialog" aria-modal="true" aria-label="잠금 항목">
+        <div class="sheet__grip"></div>
+        <div class="sheet__title">잠금 항목</div>
+        <p class="sheet__sub">이 기기에만 저장되고, 백업 파일·연결 링크에는 담기지 않아요.</p>
+
+        <div class="secret-toggle">
+          <div>
+            <b>포함해서 보기</b>
+            <span>켜면 홈·패턴·진단·내역 합계에 잠금 항목이 더해져요</span>
+          </div>
+          <button type="button" class="switch ${on ? 'is-on' : ''}" data-act="secret-toggle" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="잠금 항목 포함해서 보기"></button>
+        </div>
+
+        <div class="secret-form">
+          <div class="fs"><label for="secDate">날짜</label><input id="secDate" type="date" value="${esc(date)}" aria-label="날짜"></div>
+          <div class="fs"><label for="secAmount">금액 (원)</label><input id="secAmount" type="number" inputmode="numeric" min="0" step="100" value="${esc(String(amount))}" placeholder="0" aria-label="금액 (원)"></div>
+          <div class="fs"><label for="secCat">분류</label><select id="secCat" aria-label="분류">${cats.map((c) => `<option value="${esc(c)}" ${c === cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+          <div class="fs"><label for="secMemo">메모</label><input id="secMemo" type="text" maxlength="40" value="${esc(String(memo))}" placeholder="선택" aria-label="메모"></div>
+          <div class="fs fs--full"><button type="button" class="secret-add" data-act="secret-add">추가</button></div>
+        </div>
+
+        <div class="secret-sum"><b>기록 ${rows.length}건</b><span class="n">${won(total)}</span></div>
+        ${rows.length ? `<div class="secret-list">${rows.map((r) => `
+          <div class="secret-row">
+            <span class="d">${esc(r.date.slice(2).replace(/-/g, '.'))}</span>
+            <div class="t"><b>${esc(r.memo || r.category)}</b><span>${esc(r.category)}</span></div>
+            <span class="a">${won(r.amount)}</span>
+            <button type="button" class="x" data-act="secret-del" data-id="${esc(r.id)}" aria-label="${esc(r.date)} ${esc(r.category)} 삭제">×</button>
+          </div>`).join('')}</div>` : ''}
+        ${rows.length ? '' : '<p class="secret-empty">아직 담은 항목이 없어요. 위에서 날짜와 금액을 넣고 추가해 보세요.</p>'}
+        <button type="button" class="sheet__cancel" data-close="1">닫기</button>
+      </div>
+    </div>`;
+  document.body.classList.add('is-locked');
+}
+
+function addSecretRow() {
+  const dateEl = $('#secDate');
+  const amountEl = $('#secAmount');
+  const catEl = $('#secCat');
+  const memoEl = $('#secMemo');
+  const date = dateEl ? String(dateEl.value || '') : '';
+  if (date.length !== 10 || !isMonth(date.slice(0, 7))) { toast('날짜를 골라 주세요', 'err'); return; }
+  const amount = Math.round(Number(amountEl ? amountEl.value : NaN));
+  if (!isFinite(amount) || amount <= 0) {
+    toast('금액을 넣어 주세요', 'err');
+    if (amountEl) amountEl.focus({ preventScroll: true });
+    return;
+  }
+  const category = (catEl && catEl.value) || '기타';
+  const memo = String((memoEl && memoEl.value) || '').trim().slice(0, 40);
+  app.secretRows = app.secretRows.concat([{
+    id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    date, amount, category, memo, subject: '', writer: '', secret: true,
+  }]);
+  saveSecretRows();
+  applySecretRows();
+  render();
+  openSecretSheet({ date, cat: category });
+  toast('잠금 항목에 담았어요', 'ok');
+}
+
 function openModal({ title, body, confirmText, danger, onConfirm }) {
   overlay.innerHTML = `
     <div class="dim" data-close="1">
@@ -341,7 +487,8 @@ async function runSync(opts = {}) {
   try {
     if (app.meta.demo) {
       await clearTx();
-      app.rows = [];
+      app.baseRows = [];
+      applySecretRows();
       await setMeta({ demo: false });
       app.meta.demo = false;
     }
@@ -351,13 +498,14 @@ async function runSync(opts = {}) {
     app.syncAt = new Date().toISOString();
     if (r.income && Object.keys(r.income).length) mergeIncome(r.income);
     if (r.added > 0) {
-      app.rows = await loadAll();
+      app.baseRows = await loadAll();
+      applySecretRows();
       app.list.limit = 100;
       app.tab = 'home';
     }
     if (!opts.quiet) {
       render();
-      if (r.added > 0) toast(`동기화 완료 · ${KRW.format(app.rows.length)}건`, 'ok');
+      if (r.added > 0) toast(`동기화 완료 · ${KRW.format(app.baseRows.length)}건`, 'ok');
       else if (r.error) toast(r.error, '');
       else toast('이미 최신 기록이에요', 'ok');
     }
@@ -373,9 +521,10 @@ async function runSync(opts = {}) {
 /** 새 기록을 불러온 뒤 연결된 링크로도 보낸다.
  *  받아오기에 성공한 상태에서만 보낸다 — 다른 기기 기록을 지우지 않기 위해서. */
 async function pushToSync() {
-  if (!app.syncUrl || !app.syncOk || !app.rows.length) return;
+  if (!app.syncUrl || !app.syncOk || !app.baseRows.length) return;
   try {
-    const r = await pushSync(app.syncUrl, app.rows, app.monthlyIncome);
+    // 잠금 항목은 링크로 보내지 않는다 — 평소 기록만 보낸다.
+    const r = await pushSync(app.syncUrl, app.baseRows, app.monthlyIncome);
     if (r.ok) app.syncAt = new Date().toISOString();
   } catch (e) {
     app.syncError = (e && e.message) ? e.message : '보내지 못했어요';
@@ -423,7 +572,8 @@ async function readFileText(file) {
 async function prepareImport() {
   if (app.meta.demo) {
     await clearTx();
-    app.rows = [];
+    app.baseRows = [];
+    applySecretRows();
     await setMeta({ demo: false });
     app.meta.demo = false;
   }
@@ -458,7 +608,8 @@ async function importFiles(fileList) {
 
   await prepareImport();
   const res = await mergeRows(all);
-  app.rows = await loadAll();
+  app.baseRows = await loadAll();
+  applySecretRows();
   await setMeta({ demo: false });
   app.meta.demo = false;
   mergeIncome(income);
@@ -474,8 +625,9 @@ async function importFiles(fileList) {
 }
 
 async function exportBackup() {
-  if (!app.rows.length) { toast('내보낼 기록이 없어요', 'err'); return; }
-  const backup = buildBackup(app.rows, { monthlyIncome: app.monthlyIncome });
+  if (!app.baseRows.length) { toast('내보낼 기록이 없어요', 'err'); return; }
+  // 백업 파일에도 잠금 항목은 담지 않는다.
+  const backup = buildBackup(app.baseRows, { monthlyIncome: app.monthlyIncome });
   const name = backup.period.from && backup.period.to
     ? `buboo-backup-${backup.period.from.replace('-', '')}-${backup.period.to.replace('-', '')}.json`
     : 'buboo-backup.json';
@@ -495,7 +647,8 @@ function confirmClear() {
     danger: true,
     onConfirm: async () => {
       await clearTx();
-      app.rows = [];
+      app.baseRows = [];
+      applySecretRows();
       await setMeta({ demo: false });
       app.meta.demo = false;
       app.list = { q: '', subject: '', writer: '', category: '', month: '', sort: 'date', limit: 100 };
@@ -510,7 +663,8 @@ async function loadDemo() {
     await clearTx();
     const rows = buildDemoRows();
     await mergeRows(rows);
-    app.rows = await loadAll();
+    app.baseRows = await loadAll();
+    applySecretRows();
     await setMeta({ demo: true });
     app.meta.demo = true;
     app.tab = 'home';
@@ -518,7 +672,7 @@ async function loadDemo() {
     render();
     toast('샘플 데이터로 둘러보는 중이에요');
   };
-  if (app.rows.length && !app.meta.demo) {
+  if (app.baseRows.length && !app.meta.demo) {
     openModal({
       title: '샘플로 바꿀까요?',
       body: '지금 불러온 기록은 지워지고 샘플이 들어가요. 필요하면 먼저 백업을 내려받아 주세요.',
@@ -549,7 +703,13 @@ const persistMeta = debounce(() => {
 
 document.addEventListener('click', (e) => {
   const closeEl = e.target.closest('[data-close]');
-  if (closeEl && !e.target.closest('[data-action]')) { closeOverlay(); return; }
+  if (closeEl && !e.target.closest('[data-action]')) {
+    // 바깥 어두운 배경이나 닫기 버튼만 닫는다. 시트 안의 입력칸·스위치를 눌렀다고 닫히면 안 된다.
+    const inside = e.target.closest('.sheet, .modal');
+    const hitDim = closeEl.classList.contains('dim') && e.target === closeEl;
+    const hitExplicit = !!e.target.closest('[data-close]:not(.dim)');
+    if (hitDim || hitExplicit || !inside) { closeOverlay(); return; }
+  }
 
   const tabBtn = e.target.closest('[data-tab]');
   if (tabBtn) { setTab(tabBtn.dataset.tab); return; }
@@ -620,6 +780,7 @@ document.addEventListener('click', (e) => {
     else if (a === 'clear') confirmClear();
     else if (a === 'demo') loadDemo();
     else if (a === 'sheet') openSheet();
+    else if (a === 'secret') openSecretSheet();
     else if (a === 'copy-link') copySyncLink();
     else if (a === 'sync-now') runSync();
     else if (a === 'unlink') confirmUnlink();
@@ -662,6 +823,24 @@ document.addEventListener('click', (e) => {
       render();
     }
     else if (a === 'cat-more') { app.catAll = !app.catAll; render(); }
+    else if (a === 'secret-toggle') {
+      app.secretActive = !app.secretActive;
+      writeSecretActive(app.secretActive);
+      applySecretRows();
+      render();
+      openSecretSheet({ date: $('#secDate') ? $('#secDate').value : '', cat: $('#secCat') ? $('#secCat').value : '', amount: $('#secAmount') ? $('#secAmount').value : '', memo: $('#secMemo') ? $('#secMemo').value : '' });
+      toast(app.secretActive ? '잠금 항목을 포함했어요' : '잠금 항목을 뺐어요', 'ok');
+    }
+    else if (a === 'secret-add') addSecretRow();
+    else if (a === 'secret-del') {
+      const id = actEl.dataset.id;
+      app.secretRows = app.secretRows.filter((r) => r.id !== id);
+      saveSecretRows();
+      applySecretRows();
+      render();
+      openSecretSheet({ date: $('#secDate') ? $('#secDate').value : '', cat: $('#secCat') ? $('#secCat').value : '' });
+      toast('잠금 항목에서 지웠어요');
+    }
     else if (a === 'mi-prev' || a === 'mi-next') {
       const mb = monthlyBalance(app.rows, app.monthlyIncome, app.incomeMonth);
       const i = mb.months.indexOf(mb.month);
@@ -789,7 +968,8 @@ document.addEventListener('drop', (e) => {
 /* ---------- boot ---------- */
 async function boot() {
   const [rows, meta] = await Promise.all([loadAll(), getMeta()]);
-  app.rows = rows;
+  app.baseRows = rows;
+  applySecretRows();
   app.meta = meta || {};
   if (meta?.period) app.period = meta.period;
   if (meta?.threshold) app.threshold = meta.threshold;
@@ -815,8 +995,8 @@ async function boot() {
 
   if (app.syncUrl) {
     if (app.syncStats && app.syncStats.added > 0) {
-      toast(`동기화 완료 · ${KRW.format(app.rows.length)}건`, 'ok');
-    } else if (app.syncError && !app.rows.length) {
+      toast(`동기화 완료 · ${KRW.format(app.baseRows.length)}건`, 'ok');
+    } else if (app.syncError && !app.baseRows.length) {
       toast(app.syncError, 'err');
     }
   }
@@ -842,6 +1022,13 @@ window.addEventListener('hashchange', async () => {
 window.__ledger = {
   state: app,
   benchCustom: () => JSON.parse(JSON.stringify(app.benchCustom || {})),
+  secret: () => ({
+    active: !!app.secretActive,
+    count: app.secretRows.length,
+    total: app.secretRows.reduce((s, r) => s + r.amount, 0),
+    base: app.baseRows.length,
+    visible: app.rows.length,
+  }),
   income: () => JSON.parse(JSON.stringify(app.monthlyIncome || {})),
   custom: () => JSON.parse(JSON.stringify(app.custom || {})),
   range() {
