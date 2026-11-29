@@ -7,6 +7,7 @@ import { patternView, sortRecurring } from './pattern.js';
 import { diagnosisView } from './diagnosis.js';
 import { listView, listBody, filterRows } from './list.js';
 import { getSyncUrl, captureFromLocation, buildSyncLink, pullSync, pushSync, clearSyncUrl } from './sync.js';
+import { getSecretSheetUrl, setSecretSheetUrl, clearSecretSheetUrl, captureSecretSheetFromLocation, buildSecretSheetLink, normalizeSecretSheetUrl, pullSecretSheet, pushSecretSheet, mergeSecretRows } from './secret-sheet.js';
 import { dataBounds, normalizeCustomRange, monthlyBalance, isMonth, recurringStats } from './analytics.js';
 import { KRW, won, man, esc, download, debounce } from './util.js';
 
@@ -16,7 +17,8 @@ const LS_CAT = 'couple_ledger_catmode_v1';
 const LS_BENCH_CUSTOM = 'couple_ledger_bench_custom_v1';
 const LS_RANGE = 'couple_ledger_period_range_v1';
 const LS_INCOME = 'couple_ledger_monthly_income_v1';
-/* 잠금 항목 — 이 기기 localStorage에만 둔다. 백업·동기화(#s=)에는 절대 담지 않는다. */
+/* 잠금 항목 — 이 기기 localStorage에 둔다. 백업·동기화(#s=)에는 절대 담지 않는다.
+   잠금 시트(#l=)를 연결하면 같은 잠금 항목만 그 시트와 오간다. */
 const LS_SECRET_ROWS = 'couple_ledger_secret_rows_v1';
 const LS_SECRET_ACTIVE = 'couple_ledger_secret_active_v1';
 
@@ -70,6 +72,8 @@ function readSecretRows() {
       subject: '',
       writer: '',
       secret: true,
+      createdAt: String(r.createdAt || ''),
+      updatedAt: String(r.updatedAt || ''),
     });
   }
   return out;
@@ -175,7 +179,17 @@ const app = {
   syncError: null,
   syncStats: null,
   syncAt: null,
+  /* 잠금 시트(#l=) — 공동 링크와 완전히 따로 다룬다 */
+  secretSheetUrl: getSecretSheetUrl(),
+  secretSheetState: getSecretSheetUrl() ? 'on' : 'off',
+  secretSheetAt: null,
+  secretSheetMsg: '',
+  secretSheetBusy: false,
 };
+
+/* 잠금 시트 입력창에 치던 값 — 시트를 다시 그려도 지우지 않는다 */
+let secretSheetInput = '';
+let secretPushTimer = null;
 
 /* ---------- 기간 지정 · 월별 소득 ---------- */
 
@@ -406,13 +420,34 @@ function openSecretSheet(prefill) {
   const cat = (prefill && prefill.cat) || (cats.includes('식비') ? '식비' : cats[0]);
   const amount = (prefill && prefill.amount) || '';
   const memo = (prefill && prefill.memo) || '';
+  const sheetOn = !!app.secretSheetUrl;
+  const busy = !!app.secretSheetBusy;
+  const sheetBlock = `
+        <div class="secret-sync${sheetOn ? ' is-on' : ''}${app.secretSheetState === 'error' ? ' is-err' : ''}">
+          <div class="secret-sync__head">
+            <span class="secret-sync__dot" aria-hidden="true"></span>
+            <b>잠금 시트</b>
+            <span class="secret-sync__state">${esc(secretSheetStatus())}</span>
+          </div>
+          ${sheetOn ? `
+          <div class="secret-sync__acts">
+            <button type="button" class="secret-sync__btn" data-act="secret-link">잠금 전용 링크 복사</button>
+            <button type="button" class="secret-sync__btn" data-act="secret-sync"${busy ? ' disabled' : ''}>${busy ? '확인 중…' : '지금 동기화'}</button>
+            <button type="button" class="secret-sync__btn secret-sync__btn--quiet" data-act="secret-unlink">연결 해제</button>
+          </div>` : `
+          <p class="secret-sync__hint">앱을 지우거나 기기를 바꿔도 남도록, 나만 보는 비공개 시트에 한 번 연결해 두세요.</p>
+          <div class="secret-sync__form">
+            <input id="secSheetUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(secretSheetInput)}" aria-label="잠금 시트 주소">
+            <button type="button" class="secret-sync__connect" data-act="secret-connect">연결</button>
+          </div>`}
+        </div>`;
 
   overlay.innerHTML = `
     <div class="dim" data-close="1">
       <div class="sheet sheet--tall" role="dialog" aria-modal="true" aria-label="잠금 항목">
         <div class="sheet__grip"></div>
         <div class="sheet__title">잠금 항목</div>
-        <p class="sheet__sub">이 기기에만 저장되고, 백업 파일·연결 링크에는 담기지 않아요.</p>
+        <p class="sheet__sub">${sheetOn ? '이 기기와 내 비공개 잠금 시트에만 있어요.' : '이 기기에만 저장되고,'} 공동 가계부 링크·백업 파일에는 담기지 않아요.</p>
 
         <div class="secret-toggle">
           <div>
@@ -439,6 +474,8 @@ function openSecretSheet(prefill) {
             <button type="button" class="x" data-act="secret-del" data-id="${esc(r.id)}" aria-label="${esc(r.date)} ${esc(r.category)} 삭제">×</button>
           </div>`).join('')}</div>` : ''}
         ${rows.length ? '' : '<p class="secret-empty">아직 담은 항목이 없어요. 위에서 날짜와 금액을 넣고 추가해 보세요.</p>'}
+        ${rows.length ? '<button type="button" class="secret-clear" data-act="secret-clear">잠금 항목 모두 지우기</button>' : ''}
+        ${sheetBlock}
         <button type="button" class="sheet__cancel" data-close="1">닫기</button>
       </div>
     </div>`;
@@ -460,13 +497,16 @@ function addSecretRow() {
   }
   const category = (catEl && catEl.value) || '기타';
   const memo = String((memoEl && memoEl.value) || '').trim().slice(0, 40);
+  const stamp = new Date().toISOString();
   app.secretRows = app.secretRows.concat([{
     id: 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     date, amount, category, memo, subject: '', writer: '', secret: true,
+    createdAt: stamp, updatedAt: stamp,
   }]);
   saveSecretRows();
   applySecretRows();
   render();
+  scheduleSecretPush();
   openSecretSheet({ date, cat: category });
   toast('잠금 항목에 담았어요', 'ok');
 }
@@ -571,6 +611,155 @@ function confirmUnlink() {
       app.syncStats = null;
       render();
       toast('연결을 해제했어요');
+    },
+  });
+}
+
+/* ---------- 잠금 시트(#l=) — 공동 링크·백업과 완전히 따로 ---------- */
+
+function timeLabel(iso) {
+  try {
+    const d = new Date(iso);
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  } catch (e) { return ''; }
+}
+
+function secretSheetStatus() {
+  if (!app.secretSheetUrl) return '연결 안 됨';
+  if (app.secretSheetBusy) return '확인 중…';
+  if (app.secretSheetState === 'error') return '연결을 확인해 주세요';
+  if (app.secretSheetAt) return '잠금 시트 연결됨 · ' + timeLabel(app.secretSheetAt);
+  return '잠금 시트 연결됨';
+}
+
+/** 잠금 항목 시트를 그리는 동안 입력하던 값을 잊지 않는다 */
+function secretForm() {
+  return {
+    date: $('#secDate') ? $('#secDate').value : '',
+    cat: $('#secCat') ? $('#secCat').value : '',
+    amount: $('#secAmount') ? $('#secAmount').value : '',
+    memo: $('#secMemo') ? $('#secMemo').value : '',
+  };
+}
+
+/** 시트와 이 기기의 잠금 항목을 id 기준으로 합친다. 기기 기록은 지우거나 덮지 않는다. */
+async function runSecretSync(opts = {}) {
+  const url = app.secretSheetUrl;
+  if (!url) return null;
+  const back = !opts.quiet ? secretForm() : null;
+  app.secretSheetBusy = true;
+  try {
+    const remote = await pullSecretSheet(url);
+    const merged = mergeSecretRows(app.secretRows, remote.rows);
+    app.secretRows = merged.rows;
+    saveSecretRows();
+    applySecretRows();
+    app.secretSheetState = 'on';
+    app.secretSheetMsg = '';
+    app.secretSheetAt = new Date().toISOString();
+    /* 시트에 없던 기기 기록이 있으면 시트로도 보낸다 */
+    if (merged.rows.length !== remote.rows.length) {
+      try { await pushSecretSheet(url, app.secretRows); } catch (e) {}
+    }
+    app.secretSheetBusy = false;
+    if (!opts.quiet) {
+      render();
+      openSecretSheet(back);
+      const added = merged.addedFromSheet;
+      toast(added > 0 ? `잠금 시트에서 ${added}건을 불러왔어요` : '잠금 시트와 맞췄어요', 'ok');
+    }
+    return { added: merged.addedFromSheet, count: merged.rows.length };
+  } catch (e) {
+    app.secretSheetState = 'error';
+    app.secretSheetMsg = (e && e.message) ? e.message : '연결하지 못했어요';
+    app.secretSheetBusy = false;
+    if (!opts.quiet) {
+      render();
+      openSecretSheet(back);
+      toast(app.secretSheetMsg, 'err');
+    }
+    return null;
+  } finally {
+    app.secretSheetBusy = false;
+  }
+}
+
+/** 잠금 항목이 바뀌면 시트로도 보낸다 — 잠갔다 풀었다 반복하지 않게 잠시 모아서 */
+function scheduleSecretPush(opts = {}) {
+  if (!app.secretSheetUrl) return;
+  clearTimeout(secretPushTimer);
+  const url = app.secretSheetUrl;
+  secretPushTimer = setTimeout(() => {
+    pushSecretSheet(url, app.secretRows, opts).then(() => {
+      app.secretSheetState = 'on';
+      app.secretSheetMsg = '';
+      app.secretSheetAt = new Date().toISOString();
+    }).catch((e) => {
+      app.secretSheetState = 'error';
+      app.secretSheetMsg = (e && e.message) ? e.message : '시트에 보내지 못했어요';
+    });
+  }, 700);
+}
+
+function connectSecretSheet() {
+  const el = $('#secSheetUrl');
+  const raw = String(el ? el.value : secretSheetInput || '').trim();
+  secretSheetInput = raw;
+  if (!raw) { toast('잠금 시트 주소를 붙여넣어 주세요', 'err'); return; }
+  const url = normalizeSecretSheetUrl(raw);
+  if (!url) { toast('주소를 확인해 주세요 (…/exec 로 끝나는 주소)', 'err'); return; }
+  setSecretSheetUrl(url);
+  app.secretSheetUrl = url;
+  app.secretSheetState = 'on';
+  app.secretSheetMsg = '';
+  secretSheetInput = '';
+  toast('잠금 시트에 연결하는 중…');
+  runSecretSync();
+}
+
+async function copySecretLink() {
+  if (!app.secretSheetUrl) { toast('먼저 잠금 시트를 연결해 주세요', 'err'); return; }
+  const ok = await copyText(buildSecretSheetLink(app.secretSheetUrl));
+  toast(ok ? '잠금 전용 링크를 복사했어요' : '링크를 복사하지 못했어요', ok ? 'ok' : 'err');
+}
+
+function confirmSecretUnlink() {
+  openModal({
+    title: '잠금 시트 연결을 해제할까요?',
+    body: '시트에 보관된 잠금 항목은 그대로 남고, 이 기기에서 자동으로 주고받는 것만 멈춰요.',
+    confirmText: '연결 해제',
+    danger: true,
+    onConfirm: () => {
+      clearSecretSheetUrl();
+      app.secretSheetUrl = null;
+      app.secretSheetState = 'off';
+      app.secretSheetAt = null;
+      app.secretSheetMsg = '';
+      render();
+      openSecretSheet(secretForm());
+      toast('잠금 시트 연결을 해제했어요');
+    },
+  });
+}
+
+function confirmSecretClear() {
+  if (!app.secretRows.length) return;
+  openModal({
+    title: '잠금 항목을 모두 지울까요?',
+    body: app.secretSheetUrl
+      ? '이 기기와 잠금 시트에서 모두 지워져요. 되돌릴 수 없어요.'
+      : '이 기기의 잠금 항목이 모두 지워져요. 되돌릴 수 없어요.',
+    confirmText: '모두 지우기',
+    danger: true,
+    onConfirm: () => {
+      app.secretRows = [];
+      saveSecretRows();
+      applySecretRows();
+      render();
+      if (app.secretSheetUrl) scheduleSecretPush({ forceEmpty: true });
+      openSecretSheet(secretForm());
+      toast('잠금 항목을 모두 지웠어요');
     },
   });
 }
@@ -879,9 +1068,15 @@ document.addEventListener('click', (e) => {
       saveSecretRows();
       applySecretRows();
       render();
+      scheduleSecretPush();
       openSecretSheet({ date: $('#secDate') ? $('#secDate').value : '', cat: $('#secCat') ? $('#secCat').value : '' });
       toast('잠금 항목에서 지웠어요');
     }
+    else if (a === 'secret-connect') connectSecretSheet();
+    else if (a === 'secret-link') copySecretLink();
+    else if (a === 'secret-sync') runSecretSync();
+    else if (a === 'secret-unlink') confirmSecretUnlink();
+    else if (a === 'secret-clear') confirmSecretClear();
     else if (a === 'mi-prev' || a === 'mi-next') {
       const mb = monthlyBalance(app.rows, app.monthlyIncome, app.incomeMonth);
       const i = mb.months.indexOf(mb.month);
@@ -905,6 +1100,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('input', (e) => {
   const t = e.target;
+  if (t.id === 'secSheetUrl') { secretSheetInput = t.value; return; }
   if (t.matches('[data-act="threshold"]')) {
     app.threshold = Number(t.value);
     const panelValue = document.querySelector('.thr-panel__value b');
@@ -1035,6 +1231,13 @@ async function boot() {
   app.custom = normalizeCustomRange(app.custom, bounds);
   app.incomeMonth = bounds.max || null;
 
+  // 잠금 시트(#l=)를 먼저 읽어 주소창에서 지운다. 공동 링크(#s=)와는 따로 처리한다.
+  const linkedSecretSheet = captureSecretSheetFromLocation();
+  if (linkedSecretSheet) {
+    app.secretSheetUrl = linkedSecretSheet;
+    app.secretSheetState = 'on';
+  }
+
   // #s= 링크로 들어왔거나 전에 연결한 적이 있으면, 첫 화면 전에 먼저 받아온다.
   const linked = captureFromLocation() || getSyncUrl();
   if (linked) {
@@ -1056,6 +1259,14 @@ async function boot() {
     }
   }
 
+  // 잠금 시트에 연결돼 있으면 잠금 항목도 먼저 받아온다(공동 기록과 섞지 않는다).
+  if (app.secretSheetUrl) {
+    const r = await runSecretSync({ quiet: true });
+    render();
+    if (r && r.added > 0) toast(`잠금 시트에서 ${r.added}건을 불러왔어요`, 'ok');
+    else if (!r && app.secretSheetState === 'error') toast(app.secretSheetMsg || '잠금 시트에 연결하지 못했어요', 'err');
+  }
+
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     const reg = () => navigator.serviceWorker.register('./sw.js').catch(() => {});
     if (document.readyState === 'complete') reg();
@@ -1065,8 +1276,14 @@ async function boot() {
 
 boot();
 
-/* 앱을 켜 둔 채로 #s= 링크를 붙여 넣어도 바로 연결되게 */
+/* 앱을 켜 둔 채로 #s=·#l= 링크를 붙여 넣어도 바로 연결되게 */
 window.addEventListener('hashchange', async () => {
+  const sheet = captureSecretSheetFromLocation();
+  if (sheet) {
+    app.secretSheetUrl = sheet;
+    app.secretSheetState = 'on';
+    await runSecretSync();
+  }
   const linked = captureFromLocation();
   if (!linked) return;
   app.syncUrl = linked;
@@ -1092,6 +1309,14 @@ window.__ledger = {
     return { bounds: b, month: mb.month, income: mb.incomeMan, saved: mb.saved, spent: mb.spent, left: mb.left, months: mb.months.length };
   },
   sync: () => ({ url: app.syncUrl, ok: app.syncOk, error: app.syncError, at: app.syncAt, stats: app.syncStats }),
+  secretSheet: () => ({
+    connected: !!app.secretSheetUrl,
+    state: app.secretSheetState,
+    at: app.secretSheetAt,
+    msg: app.secretSheetMsg,
+    busy: !!app.secretSheetBusy,
+    link: app.secretSheetUrl ? buildSecretSheetLink(app.secretSheetUrl) : null,
+  }),
   rec: () => sortRecurring(recurringStats(app.rows, app.catMode === 'clean' ? 'clean' : 'raw'), app.recSort)
     .map((r) => ({ memo: r.memo, months: r.months, count: r.count, total: r.total, monthlyAvg: Math.round(r.monthlyAvg), last: r.last })),
   list: () => ({ ...app.list, shown: filterRows(app).length, sum: filterRows(app).reduce((s, r) => s + r.amount, 0) }),

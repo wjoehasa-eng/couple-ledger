@@ -719,3 +719,44 @@ input[type="range"]::-moz-range-thumb {
   body { background: #E9EBEE; }
   .app { background: var(--bg); box-shadow: 0 0 0 1px rgba(0,0,0,.04); }
 }
+
+/* 잠금 시트 연결 — 잠금 항목 시트 맨 아래 미니 영역 */
+.secret-clear {
+  display: block; margin: 10px auto 0; padding: 4px 8px; background: none;
+  font-size: 11.5px; font-weight: 600; color: var(--muted-2);
+}
+.secret-clear:active { color: var(--danger); }
+.secret-sync {
+  margin: 14px 0 0; padding: 12px 13px; border-radius: 16px; background: #F7F8FA;
+}
+.secret-sync.is-on { background: var(--blue-weak); }
+.secret-sync.is-err { background: var(--warn-weak); }
+.secret-sync__head { display: flex; align-items: center; gap: 7px; }
+.secret-sync__head b { font-size: 13px; font-weight: 700; color: var(--ink-2); }
+.secret-sync__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-2); flex: 0 0 auto; }
+.secret-sync.is-on .secret-sync__dot { background: var(--ok); }
+.secret-sync.is-err .secret-sync__dot { background: var(--warn); }
+.secret-sync__state {
+  margin-left: auto; font-size: 11px; font-weight: 600; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 62%;
+  text-align: right;
+}
+.secret-sync__hint { font-size: 11.5px; color: var(--muted); line-height: 1.45; margin: 8px 0 9px; }
+.secret-sync__form { display: flex; gap: 6px; }
+.secret-sync__form input {
+  flex: 1; min-width: 0; height: 38px; border: 0; border-radius: 10px; background: #fff;
+  padding: 0 10px; font-size: 12px; font-weight: 500; color: var(--ink); outline: none;
+}
+.secret-sync__form input:focus { background: #fff; box-shadow: 0 0 0 2px rgba(49, 130, 246, .35); }
+.secret-sync__connect {
+  height: 38px; padding: 0 14px; border-radius: 10px; background: var(--blue);
+  color: #fff; font-size: 12.5px; font-weight: 700; flex: 0 0 auto;
+}
+.secret-sync__connect:active { background: var(--blue-deep); }
+.secret-sync__acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.secret-sync__btn {
+  height: 34px; padding: 0 11px; border-radius: 10px; background: #fff;
+  font-size: 12px; font-weight: 700; color: var(--blue-deep);
+}
+.secret-sync__btn[disabled] { color: var(--muted-2); }
+.secret-sync__btn--quiet { color: var(--muted); }
