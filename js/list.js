@@ -42,12 +42,14 @@ export function filterRows(app) {
 export function listBody(app) {
   const rows = filterRows(app);
   const shown = rows.slice(0, app.list.limit);
-  const sum = rows.reduce((s, r) => s + r.amount, 0);
+  /* 합계는 지출만 — 입금(수입) 행은 따로 더해 따로 보여 준다 */
+  const sum = rows.reduce((s, r) => (r.type === '수입' ? s : s + r.amount), 0);
+  const inSum = rows.reduce((s, r) => (r.type === '수입' ? s + r.amount : s), 0);
 
   let html = `
   <div class="list-head">
     <b>${rows.length.toLocaleString('ko-KR')}건</b>
-    <span>합계 ${won(sum)}</span>
+    <span>지출 합계 ${won(sum)}${inSum ? ` · 입금 ${won(inSum)}` : ''}</span>
   </div>`;
 
   if (!rows.length) {
@@ -62,10 +64,14 @@ export function listBody(app) {
       groups.get(r.date).push(r);
     }
     html += [...groups.entries()].map(([date, items]) => {
-      const daySum = items.reduce((s, r) => s + r.amount, 0);
+      const daySum = items.reduce((s, r) => (r.type === '수입' ? s : s + r.amount), 0);
+      const dayIn = items.reduce((s, r) => (r.type === '수입' ? s + r.amount : s), 0);
+      const dayParts = [];
+      if (daySum || !dayIn) dayParts.push(won(daySum));
+      if (dayIn) dayParts.push(`입금 ${won(dayIn)}`);
       return `
       <div class="tx-group">
-        <div class="tx-day"><b>${dateLabel(date)} ${dowLabel(date)}</b><span>${won(daySum)}</span></div>
+        <div class="tx-day"><b>${dateLabel(date)} ${dowLabel(date)}</b><span>${dayParts.join(' · ')}</span></div>
         ${items.map(txRow).join('')}
       </div>`;
     }).join('<div style="height:10px"></div>');
@@ -154,7 +160,7 @@ export function listView(app) {
     </div>
     <div class="data-status">
       <span>거래 <b>${total.toLocaleString('ko-KR')}건</b></span>
-      <span>합계 <b>${man(app.rows.reduce((s, r) => s + r.amount, 0))}</b></span>
+      <span>지출 합계 <b>${man(app.rows.reduce((s, r) => (r.type === '수입' ? s : s + r.amount), 0))}</b></span>
       <span>마지막 백업 <b>${lastExport ? `${lastExport.getMonth() + 1}월 ${lastExport.getDate()}일` : '없음'}</b></span>
     </div>
     <p class="card__note">불러온 기록은 이 브라우저 안에만 저장돼요. 기기를 바꾸기 전에 백업을 내려받아 두세요. 같은 파일을 다시 올려도 중복으로 쌓이지 않아요.</p>

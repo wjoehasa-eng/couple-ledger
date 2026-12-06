@@ -12,6 +12,16 @@ export const PERIODS = [
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
+/** 수입(입금) 행인지 — 소비 통계에서는 빼고 센다 */
+export function isIncome(r) {
+  return !!r && r.type === '수입';
+}
+
+/** 지출 행만 — 수입·입금 행은 소비 합계·순위·추이에서 빼야 숫자가 맞는다 */
+export function expensesOnly(rows) {
+  return (rows || []).filter((r) => r.type !== '수입');
+}
+
 /** 'YYYY-MM' 형식인지 */
 export function isMonth(v) {
   return typeof v === 'string' && MONTH_RE.test(v);
@@ -80,11 +90,12 @@ export function monthCount(rows) {
 
 export function summarize(rows) {
   let total = 0;
-  for (const r of rows) total += r.amount;
+  const spend = expensesOnly(rows);
+  for (const r of spend) total += r.amount;
   const months = monthCount(rows);
   return {
     total,
-    count: rows.length,
+    count: spend.length,
     months,
     monthlyAvg: months ? total / months : 0,
   };
@@ -94,7 +105,7 @@ export function splitRecurring(rows, threshold, exempt = FIXED_CATEGORIES) {
   const exemptSet = new Set(exempt);
   const regular = [];
   const oneOff = [];
-  for (const r of rows) {
+  for (const r of expensesOnly(rows)) {
     if (r.amount >= threshold && !exemptSet.has(r.category)) oneOff.push(r);
     else regular.push(r);
   }
@@ -117,7 +128,7 @@ export function monthlySeries(rows, from, to) {
   const months = monthSpanList(from, to);
   const map = new Map();
   for (const m of months) map.set(m, { month: m, total: 0, count: 0, cats: new Map() });
-  for (const r of rows) {
+  for (const r of expensesOnly(rows)) {
     const m = r.date.slice(0, 7);
     const g = map.get(m);
     if (!g) continue;
@@ -176,8 +187,9 @@ function memoLabel(variants, count) {
  */
 export function categoryStats(rows, months, opts = {}) {
   const grouped = opts.mode === 'clean';
+  const src = expensesOnly(rows);       /* 수입 행은 카테고리 순위·비중에서 뺀다 */
   const map = new Map();
-  for (const r of rows) {
+  for (const r of src) {
     const key = grouped ? householdGroup(r) : r.category;
     if (!map.has(key)) {
       map.set(key, { name: key, total: 0, count: 0, memos: new Map(), monthly: new Map() });
@@ -194,7 +206,7 @@ export function categoryStats(rows, months, opts = {}) {
     const m = r.date.slice(0, 7);
     g.monthly.set(m, (g.monthly.get(m) || 0) + r.amount);
   }
-  const total = rows.reduce((s, r) => s + r.amount, 0) || 1;
+  const total = src.reduce((s, r) => s + r.amount, 0) || 1;
   const out = [...map.values()].map((g) => {
     const memos = [...g.memos.values()]
       .sort((a, b) => b.total - a.total)
@@ -283,7 +295,7 @@ export function householdGroup(r) {
 /** 연도별 월평균 비교 — 가장 최근 두 해 */
 export function yoyStats(rows) {
   const byYear = new Map();
-  for (const r of rows) {
+  for (const r of expensesOnly(rows)) {
     const y = r.date.slice(0, 4);
     if (!byYear.has(y)) byYear.set(y, { year: y, months: new Set(), cats: new Map(), total: 0 });
     const g = byYear.get(y);
@@ -333,7 +345,7 @@ export function weekdayStats(rows) {
   const days = new Array(7).fill(0);
   const seen = [new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set()];
   let total = 0;
-  for (const r of rows) {
+  for (const r of expensesOnly(rows)) {
     const d = new Date(r.date + 'T00:00:00');
     const w = d.getDay();
     sum[w] += r.amount;
@@ -362,7 +374,7 @@ export function monthPartStats(rows) {
     { name: '말 (21–31일)', total: 0, count: 0 },
   ];
   let total = 0;
-  for (const r of rows) {
+  for (const r of expensesOnly(rows)) {
     const d = Number(r.date.slice(8, 10));
     const i = d <= 10 ? 0 : d <= 20 ? 1 : 2;
     parts[i].total += r.amount;
@@ -442,7 +454,7 @@ function topVariant(variants) {
  */
 export function recurringStats(rows, mode = 'raw') {
   const clusters = new Map();
-  for (const r of rows) {
+  for (const r of expensesOnly(rows)) {
     const k = normMemo(r.memo);
     if (k.length < 2) continue;
     if (!clusters.has(k)) {
@@ -600,7 +612,7 @@ export function benchmarkCompare(rows, months = 12, benchKey = 'all4', custom = 
   const stdTotal = divisions.reduce((s, d) => s + d.std, 0);
   const bounds = dataBounds(rows);
   const { from, to } = periodRange(months === 12 ? 'Y1' : 'ALL', bounds);
-  const range = filterRange(rows, from, to);
+  const range = expensesOnly(filterRange(rows, from, to));
   const span = Math.max(1, monthSpanList(from, to).length);
   const byCat = new Map();
   for (const r of range) byCat.set(r.category, (byCat.get(r.category) || 0) + r.amount);
@@ -622,7 +634,7 @@ export function benchmarkCompare(rows, months = 12, benchKey = 'all4', custom = 
 /** 가계부의 달별 지출 합계 (YYYY-MM → 원) */
 export function monthlySpend(rows) {
   const map = new Map();
-  for (const r of rows) {
+  for (const r of expensesOnly(rows)) {
     const m = r.date.slice(0, 7);
     map.set(m, (map.get(m) || 0) + r.amount);
   }
@@ -645,6 +657,7 @@ export function monthlyBalance(rows, income, month) {
   const months = [...new Set([...dataMonths, ...entered])].sort().reverse();
   const sel = isMonth(month) && months.includes(month) ? month : (months[0] || null);
   const fallback = entered.length ? Number(saved[entered[0]]) : 600;
+  const fallbackIsDefault = entered.length === 0;   /* 한 달도 소득을 넣지 않아 앱 기본값(600만 원)을 쓸 때 */
   const has = sel != null && Object.prototype.hasOwnProperty.call(saved, sel) && isFinite(Number(saved[sel])) && Number(saved[sel]) >= 0;
   const incomeMan = has ? Number(saved[sel]) : fallback;
   const spent = sel ? (spend.get(sel) || 0) : 0;
@@ -653,6 +666,7 @@ export function monthlyBalance(rows, income, month) {
     month: sel,
     saved: has ? Number(saved[sel]) : null,
     fallback,
+    fallbackIsDefault,
     incomeMan,
     spent,
     left: Math.round(incomeMan * 10000) - spent,

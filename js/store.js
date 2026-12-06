@@ -2,7 +2,7 @@
    - 거래는 기기 브라우저 안에만 저장한다. 서버로 보내지 않는다.
    - 같은 행은 서명(signature)이 같으므로, 여러 파일을 다시 올려도 중복이 쌓이지 않는다. */
 
-import { baseKeyOf } from './csv.js';
+import { baseKeyOf, baseKeyNoType } from './csv.js';
 
 const DB_NAME = 'couple-ledger';
 const DB_VER = 1;
@@ -97,9 +97,13 @@ export async function mergeRows(rows) {
   const db = await openDb();
   const existing = await loadAll();
   const counts = new Map();
+  const byNoType = new Map();
   for (const t of existing) {
     const b = t.base || baseKeyOf(t);
     counts.set(b, (counts.get(b) || 0) + 1);
+    const k = baseKeyNoType(t);
+    if (!byNoType.has(k)) byNoType.set(k, []);
+    byNoType.get(k).push(t);
   }
 
   const groups = new Map();
@@ -113,8 +117,22 @@ export async function mergeRows(rows) {
   });
 
   const add = [];
+  const fixes = [];                // 예전에 '입금'을 '지출'로 저장한 행 → 구분만 고친다
+  const fixKeys = new Set();
   let dup = 0;
   for (const [b, g] of groups) {
+    /* 예전 버전은 내보내기 파일의 '입금'을 '지출'로 저장했습니다.
+       같은 내역이 이번에 '수입'으로 들어오면 새 행을 더하지 않고 기존 행의 구분만 고칩니다.
+       (지출 기록에는 영향이 없습니다 — 새 import가 '수입'이라고 말한 행만 대상) */
+    for (const x of g.rows) {
+      if (x.row.type !== '수입') continue;
+      const cands = byNoType.get(baseKeyNoType(x.row)) || [];
+      const old = cands.find((t) => t.type !== '수입' && t.key && !fixKeys.has(t.key));
+      if (!old) continue;
+      fixKeys.add(old.key);
+      fixes.push({ key: old.key, row: { ...old, type: '수입' } });
+      counts.set(b, (counts.get(b) || 0) + 1);   // 이제 있는 것으로 친다
+    }
     const have = counts.get(b) || 0;
     const perFileMax = Math.max(0, ...g.srcCounts.values());
     const target = Math.max(have, perFileMax);
@@ -133,14 +151,23 @@ export async function mergeRows(rows) {
     }
     dup += Math.max(0, g.rows.length - Math.min(need, ordered.length));
   }
-  if (!add.length) return { added: 0, dup };
+  if (fixes.length) {
+    if (!db || useFallback) {
+      const map = new Map(fixes.map((f) => [f.key, f.row]));
+      lsWriteTx(existing.map((t) => map.get(t.key) || t));
+    } else {
+      await idbWrite(db, 'tx', fixes.map((f) => f.row), 'put');
+    }
+  }
+  if (!add.length) return { added: 0, dup, fixed: fixes.length };
   if (!db || useFallback) {
-    const next = existing.concat(add);
-    lsWriteTx(next);
-    return { added: add.length, dup };
+    const map = new Map(fixes.map((f) => [f.key, f.row]));
+    const base = fixes.length ? existing.map((t) => map.get(t.key) || t) : existing;
+    lsWriteTx(base.concat(add));
+    return { added: add.length, dup, fixed: fixes.length };
   }
   await idbWrite(db, 'tx', add);
-  return { added: add.length, dup };
+  return { added: add.length, dup, fixed: fixes.length };
 }
 
 export async function clearTx() {

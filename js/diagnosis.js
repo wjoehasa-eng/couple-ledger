@@ -119,7 +119,9 @@ function balanceCard(app, mb) {
     </div>
     <p class="field-hint" id="mi-state">
       ${estimated
-        ? `<span class="mi-state is-empty">미입력</span> · 아직 이 달 소득을 넣지 않아 최근 입력값 <b>${man(mb.fallback * 10000)}</b>으로 계산했어요.`
+        ? (mb.fallbackIsDefault
+          ? `<span class="mi-state is-empty">미입력</span> · 소득 미입력 시 기본 <b>${man(mb.fallback * 10000)} 원</b> 기준으로 계산했어요.`
+          : `<span class="mi-state is-empty">미입력</span> · 아직 이 달 소득을 넣지 않아 최근 입력값 <b>${man(mb.fallback * 10000)}</b>으로 계산했어요.`)
         : `<span class="mi-state">입력됨</span> · 입력한 금액은 <b>이 달에만</b> 저장돼요.`}
     </p>
 
@@ -129,7 +131,7 @@ function balanceCard(app, mb) {
     </div>
 
     <div class="result ${mb.left < 0 ? 'result--warn' : ''}">
-      <div class="result__label">지출 후 ${mb.left < 0 ? '모자란 돈' : '남는 돈'}${estimated ? ' (추정)' : ''}</div>
+      <div class="result__label">지출 후 ${mb.left < 0 ? '모자란 돈' : '남는 돈'}${estimated ? (mb.fallbackIsDefault ? ` (소득 미입력 시 기본 ${man(mb.fallback * 10000)} 원 기준)` : ' (추정)') : ''}</div>
       <div class="result__big ${mb.left < 0 ? 'is-neg' : ''}" id="mi-left">${won(Math.abs(mb.left))}</div>
       <div class="result__sub">${balanceSub(mb, estimated)}</div>
     </div>
@@ -179,9 +181,10 @@ function balanceSub(mb, estimated) {
   if (mb.left < 0) {
     return `이 달은 지출이 소득보다 <b>${won(-mb.left)}</b> 많아요.`;
   }
-  return estimated
-    ? '이 달 소득을 아직 안 넣어 최근 금액으로 계산했어요.'
-    : '입력한 소득에서 이 달 지출을 뺀 금액이에요.';
+  if (!estimated) return '입력한 소득에서 이 달 지출을 뺀 금액이에요.';
+  return mb.fallbackIsDefault
+    ? `이 달 소득을 아직 안 넣어 기본 ${man(mb.fallback * 10000)} 원으로 계산했어요. 소득을 넣으면 바로 다시 계산해요.`
+    : '이 달 소득을 아직 안 넣어 최근 금액으로 계산했어요.';
 }
 
 function diffBadge(r) {

@@ -829,6 +829,7 @@ async function importFiles(fileList) {
 
   const parts = [`새로 ${res.added.toLocaleString('ko-KR')}건을 담았어요`];
   if (res.dup) parts.push(`이미 있던 ${res.dup.toLocaleString('ko-KR')}건은 건너뛰었어요`);
+  if (res.fixed) parts.push(`입금 ${res.fixed.toLocaleString('ko-KR')}건은 지출에서 수입으로 바로잡았어요`);
   if (skipped) parts.push(`읽지 못한 줄 ${skipped}개`);
   toast(parts.join(' · '), 'ok');
   pushToSync();

@@ -1,5 +1,5 @@
 /* 홈 — 기간 요약, 생활비 구성, 주체/입력자 비중, 월별 추이 */
-import { dataBounds, periodRange, filterRange, summarize, splitRecurring, groupSum, monthlySeries } from './analytics.js';
+import { dataBounds, periodRange, filterRange, summarize, splitRecurring, groupSum, monthlySeries, expensesOnly } from './analytics.js';
 import { KRW, won, man, pct, esc, colorAt, monthLabel, monthLabelKo, addMonths } from './util.js';
 import { periodBar } from './periodbar.js';
 
@@ -16,8 +16,8 @@ export function homeView(app) {
   const regShare = s.total ? regTotal / s.total : 0;
   const offShare = s.total ? offTotal / s.total : 0;
 
-  const subjects = groupSum(range, (r) => r.subject);
-  const writers = groupSum(range, (r) => r.writer);
+  const subjects = groupSum(expensesOnly(range), (r) => r.subject);
+  const writers = groupSum(expensesOnly(range), (r) => r.writer);
 
   // 차트는 고른 기간의 달들을 보여 준다 (전체면 전부, 1년·3개월·1개월은 최근 12개월까지)
   const seriesFrom = app.period === 'ALL' ? bounds.min

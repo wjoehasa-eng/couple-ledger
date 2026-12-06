@@ -17,6 +17,27 @@ export function baseKeyOf(t) {
   return 't' + hash32(signatureOf(t));
 }
 
+/** 구분(입금/출금)을 뺀 서명 — 예전에 '입금'을 '지출'로 잘못 저장한 행을 찾아 고칠 때 쓴다. */
+export function signatureNoType(t) {
+  return [t.date, t.writer, t.subject, t.category, t.pay, t.memo, t.amount].join('\u001f');
+}
+
+export function baseKeyNoType(t) {
+  return 't' + hash32(signatureNoType(t));
+}
+
+/**
+ * 입금/출금 칸의 값을 앱의 구분(수입/지출)으로 정리한다.
+ * 내보내기 파일에는 '입금·출금'으로 적히는 경우가 많아 '수입'만 보면 입금 행이 모두 지출이 된다.
+ * 모르는 값은 지출로 둔다(예전 자료와 똑같이 다룸).
+ */
+export function normType(raw, fallback = '지출') {
+  const s = String(raw == null ? '' : raw).trim();
+  if (/^(수입|입금|수입금|income|in)$/i.test(s)) return '수입';
+  if (/^(지출|출금|expense|out)$/i.test(s)) return '지출';
+  return fallback;
+}
+
 function parseAmount(raw) {
   if (raw == null) return NaN;
   const s = String(raw).replace(/[₩원\s]/g, '').replace(/,/g, '');
@@ -92,7 +113,7 @@ export function parseCsv(text) {
     const type = (parts[1] || '').trim() || '지출';
     rows.push({
       date,
-      type: type === '수입' ? '수입' : '지출',
+      type: normType(type),
       writer: (parts[2] || '').trim(),
       subject: (parts[3] || '').trim() || '미지정',
       category: (parts[4] || '').trim() || '기타',
@@ -110,7 +131,7 @@ export function normalizeBackupRow(r) {
   const date = parseDate(r.date || r['날짜']);
   const amount = parseAmount(r.amount != null ? r.amount : r['금액']);
   if (!date || !isFinite(amount) || amount < 0) return null;
-  const type = (r.type || r['입금/출금'] || '지출') === '수입' ? '수입' : '지출';
+  const type = normType(r.type || r['입금/출금']);
   return {
     date,
     type,
