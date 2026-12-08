@@ -17,8 +17,9 @@ from playwright.async_api import async_playwright
 
 ROOT = "/workspace/work/couple-ledger"
 PORT = 8823
-BASE = f"http://127.0.0.1:{PORT}/"
-OUT = "/workspace/downloads/couple-ledger"
+BASE = os.environ.get("LEDGER_BASE") or f"http://127.0.0.1:{PORT}/"
+OUT = os.environ.get("LEDGER_OUT", "/workspace/downloads/couple-ledger")
+LIVE = bool(os.environ.get("LEDGER_BASE"))
 fails = []
 logs = []
 
@@ -86,7 +87,9 @@ async def tab(page, name):
 
 
 async def main():
-    serve()
+    if not LIVE:
+        serve()
+    os.makedirs(OUT, exist_ok=True)
     console = []
     async with async_playwright() as p:
         browser = await p.chromium.launch()
@@ -129,7 +132,7 @@ async def main():
 
         # 월평균에서 진행 중인 당월 제외(1-2)
         avg = await page.evaluate("""async () => {
-          const A = await import('/js/analytics.js');
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
           const st = window.__ledger.state;
           const b = A.dataBounds(st.rows);
           const { from, to } = A.periodRange(st.period, b, st.custom);
@@ -152,7 +155,7 @@ async def main():
         await page.click('[data-period="M1"]')
         await page.wait_for_timeout(400)
         m1 = await page.evaluate("""async () => {
-          const A = await import('/js/analytics.js');
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
           const st = window.__ledger.state;
           const b = A.dataBounds(st.rows);
           const { from, to } = A.periodRange(st.period, b, st.custom);
@@ -193,7 +196,7 @@ async def main():
         check("패턴: 편의 비용 카드", "편의 비용" in ptxt and "시간 구매비" in ptxt)
         conv_pct = pct_of(await page.inner_text(".result.conv .result__big"))
         calc = await page.evaluate("""async () => {
-          const A = await import('/js/analytics.js');
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
           const st = window.__ledger.state;
           const b = A.dataBounds(st.rows);
           const { from, to } = A.periodRange(st.period, b, st.custom);
@@ -222,7 +225,7 @@ async def main():
         ctxt = await page.inner_text("#view")
         check("피클 정리 안내가 10개 생활 그룹", "10개 생활 그룹" in ctxt)
         groups = await page.evaluate("""async () => {
-          const A = await import('/js/analytics.js');
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
           const st = window.__ledger.state;
           const b = A.dataBounds(st.rows);
           const { from, to } = A.periodRange(st.period, b, st.custom);
@@ -234,7 +237,7 @@ async def main():
             '의료·건강', '교통·차량', '의류·미용·생활', '여행·여가', '가전·경조사·기타']), groups)
         check("고정·보험·통신 그룹에 보험·구독이 모임", "고정·보험·통신" in groups)
         cls = await page.evaluate("""async () => {
-          const A = await import('/js/analytics.js');
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
           const g = (cat, memo) => A.householdGroup({ category: cat, memo });
           return {
             samgyeop: g('생필품', '삼겹살'),
@@ -290,7 +293,7 @@ async def main():
         await shot(page, '.card:has(.result.conv)', f"{OUT}/mobile-pattern-convenience.png")
         await shot(page, '.card:has([data-act="varonly-toggle"])', f"{OUT}/mobile-pattern-toggle.png")
         exp_cat = await page.evaluate("""async () => {
-          const A = await import('/js/analytics.js');
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
           const st = window.__ledger.state;
           const b = A.dataBounds(st.rows);
           const { from, to } = A.periodRange(st.period, b, st.custom);
@@ -324,7 +327,7 @@ async def main():
         dtxt = await page.inner_text("#view")
         check("보험 분리 안내 문구", "보험료" in dtxt and "비교에서 뺐어요" in dtxt)
         gro = await page.evaluate("""async () => {
-          const A = await import('/js/analytics.js');
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
           const st = window.__ledger.state;
           const cmp = A.benchmarkCompare(st.rows, 12, 'all4');
           const g = cmp.rows.find(r => r.id === 'grocery');
