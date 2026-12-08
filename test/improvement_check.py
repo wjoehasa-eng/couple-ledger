@@ -382,6 +382,46 @@ async def main():
         await page2.screenshot(path=f"{OUT}/mobile-diagnosis-income.png", full_page=True)
         os.unlink(f.name)
 
+        print("\n== 그 밖의 흐름 = 기간 지정·줄은 화면 =")
+        await page.click('[data-tab="home"]')
+        await page.wait_for_timeout(300)
+        await page.click('[data-period="CUSTOM"]')
+        await page.wait_for_timeout(400)
+        check("기간 지정 선택 시 시작~끝 달 선택기", await page.locator('[data-range="from"]').count() == 1)
+        await page.select_option('[data-range="from"]', "2026-03")
+        await page.wait_for_timeout(400)
+        await page.select_option('[data-range="to"]', "2026-06")
+        await page.wait_for_timeout(500)
+        custom = await page.evaluate("""async () => {
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
+          const st = window.__ledger.state;
+          const b = A.dataBounds(st.rows);
+          const { from, to } = A.periodRange(st.period, b, st.custom);
+          const rows = A.expensesOnly(A.filterRange(st.rows, from, to));
+          return { from, to, total: rows.reduce((s, r) => s + r.amount, 0) };
+        }""")
+        check("기간 지정 2026.03–2026.06 총지출 일치", custom["from"] == "2026-03" and custom["to"] == "2026-06"
+              and won_of(await page.inner_text(".hero__amount")) == custom["total"], custom)
+        check("기간 지정에는 페이스 카드가 뜨지 않음(당월 미포함)", await page.locator(".pace").count() == 0)
+        await tab(page, "pattern")
+        await page.wait_for_timeout(300)
+        rec = await page.evaluate("window.__ledger.rec()")
+        check("반복 지출이 고른 기간만 반영", all(r["last"][:7] <= "2026-06" for r in rec), [r["last"] for r in rec][:3])
+        await page.click('[data-period="ALL"]')
+        await page.wait_for_timeout(300)
+
+        nctx = await browser.new_context(viewport={"width": 360, "height": 740})
+        np_ = await nctx.new_page()
+        attach(np_, console)
+        await open_demo(np_)
+        wide = []
+        for t in ("home", "pattern", "diagnosis", "list"):
+            await tab(np_, t)
+            over = await np_.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1")
+            if over:
+                wide.append(t)
+        check("360px 폭에서 가로 스크롤 없음(전 탭)", not wide, wide)
+
         print("\n== 콘솔 ==")
         bad = [c for c in console if c[0] in ("error", "pageerror", "requestfailed")]
         warn = [c for c in console if c[0] == "warning"]

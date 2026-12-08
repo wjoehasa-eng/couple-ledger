@@ -225,7 +225,7 @@ function memoLabel(variants, count) {
 
 /**
  * 카테고리별 집계.
- * opts.mode = 'clean' 이면 저장된 원본은 그대로 두고 9개 생활 그룹으로 묶어서 센다.
+ * opts.mode = 'clean' 이면 저장된 원본은 그대로 두고 10개 생활 그룹으로 묶어서 센다.
  * opts.from / opts.to 를 주면 추이(trend)를 그 기간 전체 개월로 만든다.
  */
 export function categoryStats(rows, months, opts = {}) {
