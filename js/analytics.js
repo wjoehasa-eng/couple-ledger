@@ -42,6 +42,45 @@ export function dataBounds(rows) {
   return { min, max };
 }
 
+/** 오늘 기준으로 아직 끝나지 않은 달 (YYYY-MM) */
+export function openMonth(today = new Date()) {
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** 그 달의 마지막 날인가 — 말일에는 그 달을 이미 끝난 달로 본다 */
+function isMonthEnd(today = new Date()) {
+  return today.getDate() >= new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+}
+
+/**
+ * 마감 범위 — 마지막 기록 달이 아직 진행 중인 당월이면 직전 마감 달까지로 줄인다.
+ * 12월 8일에 12월 8일치만 기록된 달을 1개월로 세면 월평균·소비지표가 5~8% 낮게 나오기 때문.
+ * 당월 기록만 있으면(줄일 곳이 없으면) 그대로 돌려준다.
+ */
+export function closedBounds(rows, today = new Date()) {
+  const b = dataBounds(rows);
+  if (!b.max) return b;
+  if (b.max !== openMonth(today) || isMonthEnd(today)) return b;
+  const prev = addMonths(openMonth(today), -1);
+  if (prev < b.min) return b;
+  return { min: b.min, max: prev };
+}
+
+/**
+ * 범위의 월평균 — 마지막 달이 진행 중인 당월이면 그 달을 빼고 마감된 달로만 낸다.
+ * 달이 하나뿐이거나(1개월·기간 지정으로 당월만 고른 경우) 말일이면 그대로 그 달로 센다.
+ */
+export function monthlyAverage(rows) {
+  const months = [...new Set((rows || []).map((r) => r.date.slice(0, 7)))].sort();
+  if (!months.length) return { total: 0, months: 0, avg: 0, partial: false };
+  const partial = months.length > 1 && months[months.length - 1] === openMonth() && !isMonthEnd();
+  const use = partial ? months.slice(0, -1) : months;
+  const set = new Set(use);
+  let total = 0;
+  for (const r of expensesOnly(rows)) if (set.has(r.date.slice(0, 7))) total += r.amount;
+  return { total, months: use.length, avg: use.length ? total / use.length : 0, partial };
+}
+
 /** 기간 지정의 기본값 — 마지막 달에서 최근 6개월 */
 export function defaultCustomRange(bounds) {
   if (!bounds || !bounds.max) return { from: null, to: null };
@@ -93,11 +132,15 @@ export function summarize(rows) {
   const spend = expensesOnly(rows);
   for (const r of spend) total += r.amount;
   const months = monthCount(rows);
+  /* 월평균은 진행 중인 당월을 빼고 마감된 달로 낸다 — 당월만 고르면 그 달 그대로 */
+  const av = monthlyAverage(rows);
   return {
     total,
     count: spend.length,
     months,
-    monthlyAvg: months ? total / months : 0,
+    avgMonths: av.months || months,
+    partial: av.partial,
+    monthlyAvg: av.avg,
   };
 }
 
@@ -235,61 +278,113 @@ export function categoryStats(rows, months, opts = {}) {
 }
 
 /* ---------- 생활 그룹 분류 ----------
-   저장된 원본 카테고리·메모는 바꾸지 않고, 화면에서만 9개 생활 그룹으로 묶는다.
+   저장된 원본 카테고리·메모는 바꾸지 않고, 화면에서만 10개 생활 그룹으로 묶는다.
+   '통제 가능성'이 기준이다 — 고정비 / 통제가능 변동비 / 비정기 특별비.
    특정 인물·병원·업체 이름 같은 개인 정보는 규칙에 쓰지 않는다. */
 export const HOUSEHOLD_GROUPS = [
-  '주거·관리비',
-  '장보기·생필품',
-  '외식·카페',
-  '아이 교육·돌봄',
-  '의료·건강',
-  '교통·차량',
-  '여행·여가',
-  '의류·미용·생활',
-  '기타·가전',
+  '주거·관리비',      // 고정비
+  '고정·보험·통신',   // 고정비 (통신, 보험, 회비, 구독)
+  '장보기·생필품',    // 필수 변동비 (마트, 한살림, 반찬, 육아소모품)
+  '외식·배달·카페',   // 통제가능 변동비 (식당, 배달, 카페, 간식)
+  '아이 교육·돌봄',   // 준고정비 (학원, 특활비, 교재)
+  '의료·건강',        // 필수/비정기 (병원, 약국, 영양제 - 보험 제외)
+  '교통·차량',        // 필수/비정기 (주유, 대중교통, 차량정비)
+  '의류·미용·생활',   // 통제가능 변동비 (패션, 미용, 선물)
+  '여행·여가',        // 비정기/선택비 (여행, 캠핑, 문화, 오락, 취미)
+  '가전·경조사·기타', // 비정기 특별비
 ];
 
 const CAT_HOUSING = new Set(['주거비', '공과금']);
+const CAT_FIXED_ETC = new Set(['통신', '보험', '회비']);
 const CAT_HEALTH = new Set(['건강']);
 const CAT_KID = new Set(['교육', '첫만남이용권']);
 const CAT_TRANS = new Set(['교통']);
 const CAT_LEISURE = new Set(['여행', '문화', '오락', '취미']);
-const CAT_LIFE = new Set(['패션', '미용', '선물', '통신', '보험', '회비', '회사']);
+const CAT_LIFE = new Set(['패션', '미용', '선물', '회사']);
 const CAT_DINING = new Set(['식비', '카페', '술', '데이트']);
 const CAT_GROCERY = new Set(['생필품', '편의점']);
 
+const RE_INSURANCE_SUB = /현대해상|미래에셋|삼성화재|DB손해|KB손해|메리츠|보험|노조비|제미나이|넷플릭스|유튜브|구독|밀리의서재/i;
 const RE_HOUSING = /관리비|지방세|전기|수도|가스/;
-const RE_GROCERY = /마트|쿠팡|이마트|트레이더스|다이소|생수|기저귀|물티슈|세제/;
-const RE_FOOD_OUT = /김밥|국밥|치킨|피자|식당|분식|백반|국수|칼국수|돈까스|돈가스|버거|떡볶이|순대|족발|보쌈|찜닭|삼겹|초밥|스시|사발면|찐빵|반찬|맥도날드|서브웨이|스타벅스|투썸|메가커피|컴포즈|이디야|빽다방|설빙/;
-const RE_KID = /수영|축구|태권도|학원|유치원|어린이집|교재|학습지|레슨|도서|책/;
-const RE_HEALTH = /병원|의원|치과|소아과|약국|진료|조리원|영양제|처방|한약|약값/;
-const RE_CAR = /주유|주차|하이패스|톨비|세차|정비|카시트|택시|버스|지하철/;
+const RE_GROCERY = /마트|쿠팡|이마트|트레이더스|한살림|오아시스|새서울|다이소|생수|기저귀|물티슈|세제|반찬|장보기/;
+const RE_FOOD_OUT = /배민|쿠팡이츠|요기요|김밥|국밥|치킨|피자|식당|분식|백반|국수|칼국수|돈까스|돈가스|버거|떡볶이|순대|족발|보쌈|찜닭|초밥|스시|맥도날드|서브웨이|스타벅스|투썸|메가커피|컴포즈|이디야|빽다방|폴바셋|설빙|베스킨|배스킨/;
+const RE_KID = /수영|축구|태권도|학원|유치원|어린이집|특활|특별활동|교재|학습지|레슨/;
+const RE_HEALTH = /병원|의원|치과|소아과|안과|내과|약국|진료|영양제|처방|한약|약값|스케일링|혈액검사/;
+const RE_CAR = /주유|주차|하이패스|톨비|세차|정비|타이어|블랙박스|자동차세|카시트|택시|버스|지하철/;
+const RE_APPLIANCE_EVENT = /청소기|선풍기|밥솥|내솥|책장|가전|경조사|축의금|부의금/;
 
-/** 메모에 약·병원 신호가 있는지 (계약·예약·약속 같은 단어는 걸러 낸다) */
-function looksMedical(memo) {
-  if (RE_HEALTH.test(memo)) return true;
-  return memo.includes('약') && !/계약|예약|약속/.test(memo);
-}
-
-/** 한 건을 9개 생활 그룹 중 하나로 분류한다 */
+/**
+ * 한 건을 10개 생활 그룹 중 하나로 분류한다.
+ * 순서가 중요하다 — 고정비 → 장보기 → 원본 카테고리 → 메모 순으로 좁혀 간다.
+ * 집밥용 삼겹살·반찬을 생필품에 적어도 외식으로 새지 않게, 카테고리를 먼저 믿는다.
+ */
 export function householdGroup(r) {
   const cat = r.category;
   const memo = String(r.memo || '');
-  if (CAT_HOUSING.has(cat)) return '주거·관리비';
-  if (CAT_HEALTH.has(cat)) return '의료·건강';
+
+  // 1. 명확한 고정·보험·구독 우선 분리 (건강 카테고리에 섞인 보험료 포함)
+  if (CAT_HOUSING.has(cat) || RE_HOUSING.test(memo)) return '주거·관리비';
+  if (CAT_FIXED_ETC.has(cat) || RE_INSURANCE_SUB.test(memo)) return '고정·보험·통신';
+
+  // 2. 생필품 안의 소형가전·가구와 장보기 구분
+  if (CAT_GROCERY.has(cat)) {
+    if (RE_APPLIANCE_EVENT.test(memo)) return '가전·경조사·기타';
+    return '장보기·생필품';   // 집밥용 삼겹살·반찬이 외식으로 빠지지 않게 유지
+  }
+
+  // 3. 원본 카테고리 우선 매핑
   if (CAT_KID.has(cat)) return '아이 교육·돌봄';
+  if (CAT_HEALTH.has(cat)) return '의료·건강';
   if (CAT_TRANS.has(cat)) return '교통·차량';
   if (CAT_LEISURE.has(cat)) return '여행·여가';
   if (CAT_LIFE.has(cat)) return '의류·미용·생활';
-  if (CAT_DINING.has(cat)) return '외식·카페';
-  if (looksMedical(memo)) return '의료·건강';
-  if (CAT_GROCERY.has(cat)) return RE_FOOD_OUT.test(memo) ? '외식·카페' : '장보기·생필품';
-  if (RE_HOUSING.test(memo)) return '주거·관리비';
+  if (CAT_DINING.has(cat)) {
+    // 식비에 장보기 메모가 들어온 경우만 예외적으로 장보기로 보정
+    if (/장보기|이마트|한살림|오아시스|ok마트|오케이마트/i.test(memo)) return '장보기·생필품';
+    return '외식·배달·카페';
+  }
+
+  // 4. 기타 카테고리는 메모로 판단
+  if (RE_APPLIANCE_EVENT.test(memo)) return '가전·경조사·기타';
+  if (RE_HEALTH.test(memo) || (memo.includes('약') && !/계약|예약|약속/.test(memo))) return '의료·건강';
   if (RE_GROCERY.test(memo)) return '장보기·생필품';
-  if (RE_FOOD_OUT.test(memo)) return '외식·카페';
+  if (RE_FOOD_OUT.test(memo)) return '외식·배달·카페';
   if (RE_KID.test(memo)) return '아이 교육·돌봄';
   if (RE_CAR.test(memo)) return '교통·차량';
-  return '기타·가전';
+  return '가전·경조사·기타';
+}
+
+/* ---------- 통제 가능성 3층 ----------
+   같은 생활 그룹이라도 금액이 큰 한 번 지출(자동차세·타이어)은 비정기로 본다. */
+export const FIXED_GROUPS = new Set(['주거·관리비', '고정·보험·통신', '아이 교육·돌봄']);
+export const VARIABLE_GROUPS = new Set(['장보기·생필품', '외식·배달·카페', '의류·미용·생활', '의료·건강', '교통·차량']);
+export const IRREGULAR_GROUPS = new Set(['여행·여가', '가전·경조사·기타']);
+
+/** 한 건이 고정비(fixed) · 통제가능 변동비(variable) · 비정기 특별비(irregular) 중 어디인지 */
+export function spendingLayer(r, threshold = 400000) {
+  const g = householdGroup(r);
+  if (FIXED_GROUPS.has(g)) return 'fixed';
+  if (IRREGULAR_GROUPS.has(g)) return 'irregular';
+  if (r.amount >= threshold) return 'irregular';
+  return 'variable';
+}
+
+/** 3층별 합계·건수와 비정기로 분류된 행 */
+export function layerStats(rows, threshold = 400000) {
+  const out = { fixed: 0, variable: 0, irregular: 0, fixedCount: 0, variableCount: 0, irregularCount: 0, total: 0, irregularRows: [] };
+  for (const r of expensesOnly(rows)) {
+    const k = spendingLayer(r, threshold);
+    out[k] += r.amount;
+    out[`${k}Count`] += 1;
+    out.total += r.amount;
+    if (k === 'irregular') out.irregularRows.push(r);
+  }
+  return out;
+}
+
+/** 통제가능 변동비만 — 요일·월중 소비 습관을 볼 때 고정·비정기를 뺀다 */
+export function variableOnly(rows, threshold = 400000) {
+  return expensesOnly(rows).filter((r) => spendingLayer(r, threshold) === 'variable');
 }
 
 /** 연도별 월평균 비교 — 가장 최근 두 해 */
@@ -394,13 +489,14 @@ const BRAND_RULES = [
   // 편의점 (이마트24도 편의점으로 먼저 잡는다)
   { label: '편의점', test: (s) => /편의점|GS\s*25|지에스\s*25|세븐일레븐|7\s*-?\s*eleven|이마트\s*24|(^|[^a-z])cu([^a-z]|$)/i.test(s) },
   { label: '반찬', test: (s) => /반찬|도시곳간/.test(s) },
-  // 카페는 구체 브랜드를 먼저, 마지막에 일반 '커피'
-  { label: '빽다방', test: (s) => /빽다방/.test(s) },
-  { label: '스타벅스', test: (s) => /스타벅스|스벅/.test(s) },
-  { label: '투썸', test: (s) => /투썸/.test(s) },
-  { label: '메가커피', test: (s) => /메가\s*커피|메가엠지씨|메가\s*mgc/i.test(s) },
-  { label: '컴포즈', test: (s) => /컴포즈/.test(s) },
-  { label: '커피', test: (s) => /커피/.test(s) },
+  // 카페는 브랜드별로 잡되 '카페·커피' 상위 그룹 하나로 묶인다 (group)
+  { label: '빽다방', group: '카페·커피', test: (s) => /빽다방/.test(s) },
+  { label: '스타벅스', group: '카페·커피', test: (s) => /스타벅스|스벅/.test(s) },
+  { label: '투썸', group: '카페·커피', test: (s) => /투썸/.test(s) },
+  { label: '메가커피', group: '카페·커피', test: (s) => /메가\s*커피|메가엠지씨|메가\s*mgc/i.test(s) },
+  { label: '컴포즈', group: '카페·커피', test: (s) => /컴포즈/.test(s) },
+  { label: '폴바셋', group: '카페·커피', test: (s) => /폴\s*바셋/.test(s) },
+  { label: '커피', group: '카페·커피', test: (s) => /커피/.test(s) },
   // 품목은 판매처보다 먼저 (피자·치킨은 어디서 사든 한 묶음)
   { label: '피자', test: (s) => /피자/.test(s) },
   { label: '치킨', test: (s) => /치킨|통닭|교촌|bbq|bhc/i.test(s) },
@@ -411,6 +507,8 @@ const BRAND_RULES = [
   { label: '마켓컬리', test: (s) => /마켓컬리|컬리/.test(s) },
   // 마트 이름은 '오케이마트'가 '이마트'보다 먼저 (오케이마트에 '이마트'가 들어 있음)
   { label: '오케이마트', test: (s) => /오케이\s*마트|오캐이|오케이|(^|[^a-z])ok\s*마트/i.test(s) },
+  { label: '새서울마트', test: (s) => /새서울/.test(s) },
+  { label: '오아시스', test: (s) => /오아시스/.test(s) },
   { label: '이마트', test: (s) => /이마트|트레이더스/.test(s) },
   { label: '쿠팡', test: (s) => /쿠팡/.test(s) },
   { label: '한살림', test: (s) => /한살림/.test(s) },
@@ -426,14 +524,20 @@ const BRAND_RULES = [
   { label: '통신·요금', test: (s) => /핸드폰|휴대폰|통신비|요금제|인터넷\s*요금/.test(s) },
 ];
 
-/** 메모 한 줄에서 브랜드·품목 뿌리를 찾는다. 없으면 null. */
-export function brandRoot(memo, category) {
+/** 메모 한 줄에 맞는 브랜드·품목 규칙을 찾는다. 없으면 null. */
+export function brandRule(memo, category) {
   const s = String(memo == null ? '' : memo);
   if (!s.trim()) return null;
   for (const rule of BRAND_RULES) {
-    if (rule.test(s, category)) return rule.label;
+    if (rule.test(s, category)) return rule;
   }
   return null;
+}
+
+/** 메모 한 줄에서 브랜드·품목 뿌리를 찾는다. 없으면 null. */
+export function brandRoot(memo, category) {
+  const rule = brandRule(memo, category);
+  return rule ? rule.label : null;
 }
 
 /** 메모 묶음에서 가장 많이 쓴 표기 */
@@ -487,13 +591,17 @@ export function recurringStats(rows, mode = 'raw') {
   // 메모 묶음을 (피클 정리에서는 브랜드·품목 뿌리로) 다시 합친다
   const groups = new Map();
   for (const [key, c] of clusters) {
-    const root = mode === 'clean' ? brandRoot(topVariant(c.variants), c.category) : null;
-    const gkey = root ? 'b:' + root : 'm:' + key;
+    const rule = mode === 'clean' ? brandRule(topVariant(c.variants), c.category) : null;
+    const root = rule ? rule.label : null;
+    const parent = rule && rule.group ? rule.group : null;
+    const gkey = rule ? 'b:' + (parent || root) : 'm:' + key;
     if (!groups.has(gkey)) {
       groups.set(gkey, {
         key: gkey,
-        memo: root || topVariant(c.variants),
-        merged: !!root,
+        memo: parent || root || topVariant(c.variants),
+        merged: !!rule,
+        grouped: !!parent,
+        brands: new Map(),
         memos: new Map(),
         memoTotals: new Map(),
         months: new Set(),
@@ -517,6 +625,13 @@ export function recurringStats(rows, mode = 'raw') {
     }
     for (const [m, n] of c.variants) g.memos.set(m, (g.memos.get(m) || 0) + n);
     for (const [m, v] of c.variantTotals) g.memoTotals.set(m, (g.memoTotals.get(m) || 0) + v);
+    /* 카페·커피 같은 상위 그룹은 브랜드별 금액을 따로 쌓아 펼침에서 보여 준다 */
+    if (g.grouped && root) {
+      const b = g.brands.get(root) || { count: 0, total: 0 };
+      b.count += c.count;
+      b.total += c.total;
+      g.brands.set(root, b);
+    }
   }
 
   const out = [];
@@ -527,13 +642,19 @@ export function recurringStats(rows, mode = 'raw') {
     const span = monthsBetween(firstM, lastM) + 1;
     if (span < 3) continue;
     const ratio = g.months.size / span;
-    const children = [...g.memos.entries()]
-      .map(([memo, count]) => ({ memo, count, total: g.memoTotals.get(memo) || 0 }))
-      .sort((a, b) => b.total - a.total);
+    const children = g.grouped
+      ? [...g.brands.entries()]
+        .map(([memo, v]) => ({ memo, count: v.count, total: v.total }))
+        .sort((a, b) => b.total - a.total)
+      : [...g.memos.entries()]
+        .map(([memo, count]) => ({ memo, count, total: g.memoTotals.get(memo) || 0 }))
+        .sort((a, b) => b.total - a.total);
     out.push({
       key: g.key,
       memo: g.memo,
       merged: g.merged,
+      grouped: !!g.grouped,
+      childKind: g.grouped ? 'brand' : 'memo',
       parts: g.parts,
       children,
       category: g.category,
@@ -553,7 +674,7 @@ export function recurringStats(rows, mode = 'raw') {
 
 /* --- 대한민국 소비지표 ---
    all4: 국가데이터처 2026년 2분기 가계동향조사, 전국 4인 이상 가구
-   preschool: 영유아·미취학 두 자녀 가정의 현실 지출 기준(앱 자체 추정) */
+   preschool: 20년생(예비 초1)·24년생(만 2세) 4인 가정의 경상 생활비 목표 (앱 기본값) */
 export const BENCHMARKS = {
   all4: {
     id: 'all4',
@@ -565,7 +686,7 @@ export const BENCHMARKS = {
     allHouseholds: 2939000,
     divisions: [
       { id: 'food', name: '음식·숙박', std: 756000, cats: ['식비', '카페', '술', '데이트'] },
-      { id: 'grocery', name: '식료품·비주류', std: 673000, cats: ['생필품'] },
+      { id: 'grocery', name: '식료품·비주류', std: 673000, cats: ['생필품', '편의점'] },
       { id: 'edu', name: '교육', std: 690000, cats: ['교육'] },
       { id: 'trans', name: '교통', std: 581000, cats: ['교통'] },
       { id: 'housing', name: '주거·수도·광열', std: 414000, cats: ['주거비', '공과금'] },
@@ -577,19 +698,19 @@ export const BENCHMARKS = {
   preschool: {
     id: 'preschool',
     label: '내 목표 기준',
-    short: '내 목표 기준',
-    source: '직접 고칠 수 있는 목표 기준(앱 기본값)',
-    note: '항목별 목표 금액을 직접 고칠 수 있는 기준이에요. 기본값은 미취학 두 자녀 가정을 참고한 앱 제안값(월 370만 원)이고, 오른쪽 위 "기준 수정"에서 항목마다 만원 단위로 바꾸면 합계와 비율이 바로 다시 계산돼요. 고친 값은 이 기기에만 저장됩니다.',
-    total: 3700000,
+    short: '내 목표 기준 (20·24년생)',
+    source: '20년생(예비 초1)·24년생(만 2세) 4인 가정 경상 목표',
+    note: '부부 공동 경상 생활비(월 350만 원) 기준이에요. 첫째 초등 입학에 따른 교육비 상승과 실제 관리비·통신비 구조를 반영했습니다. 여행·자동차세·가전 등 비정기 지출은 월 40~60만 원 별도 예비비로 관리하는 것을 권장해요.',
+    total: 3500000,
     divisions: [
-      { id: 'food', name: '음식·숙박', std: 600000, cats: ['식비', '카페', '술', '데이트'] },
-      { id: 'grocery', name: '식료품·비주류', std: 650000, cats: ['생필품'] },
-      { id: 'edu', name: '교육·돌봄', std: 300000, cats: ['교육'] },
-      { id: 'trans', name: '교통', std: 480000, cats: ['교통'] },
-      { id: 'housing', name: '주거·수도·광열', std: 410000, cats: ['주거비', '공과금'] },
-      { id: 'health', name: '보건', std: 280000, cats: ['건강'] },
-      { id: 'comm', name: '정보통신', std: 200000, cats: ['통신'] },
-      { id: 'other', name: '의류·문화·기타', std: 780000, cats: null },
+      { id: 'food', name: '외식·배달·카페', std: 450000, cats: ['식비', '카페', '술', '데이트'] },
+      { id: 'grocery', name: '장보기·생필품', std: 750000, cats: ['생필품', '편의점'] },
+      { id: 'edu', name: '교육·돌봄', std: 600000, cats: ['교육', '첫만남이용권'] },
+      { id: 'trans', name: '교통·차량(경상)', std: 300000, cats: ['교통'] },
+      { id: 'housing', name: '주거·관리비', std: 400000, cats: ['주거비', '공과금'] },
+      { id: 'health', name: '의료·건강', std: 180000, cats: ['건강'] },
+      { id: 'comm', name: '통신·구독', std: 120000, cats: ['통신'] },
+      { id: 'other', name: '의류·여가·기타', std: 700000, cats: null },
     ],
   },
 };
@@ -597,9 +718,32 @@ export const BENCHMARKS = {
 /** 이전 이름 호환 */
 export const BENCHMARK = BENCHMARKS.all4;
 
+/** 소비지표 비교에서 빼는 카테고리·메모 — 보험료는 생활비에 섞지 않고 따로 더한다 */
+export const BENCH_EXCLUDED_CATS = ['보험'];
+const RE_INSURANCE_ROW = /보험/;
+
+/** 이 건이 보험료인가 — 카테고리가 '보험'이거나, 건강 등에 적힌 보험사·보험료 메모 */
+export function isBenchExcluded(r) {
+  return BENCH_EXCLUDED_CATS.includes(r.category) || RE_INSURANCE_ROW.test(String(r.memo || ''));
+}
+
+/** 기준 항목 합계 — 사용자가 고친 값이 있으면 그 값으로 더한다 (이번 달 목표에 쓴다) */
+export function benchTotal(benchKey = 'all4', custom = null) {
+  const bench = BENCHMARKS[benchKey] || BENCHMARKS.all4;
+  const over = (custom && custom[benchKey]) || {};
+  return bench.divisions.reduce((s, d) => {
+    const v = over[d.id];
+    const edited = typeof v === 'number' && isFinite(v) && v >= 0;
+    return s + (edited ? Math.round(v * 10000) : d.std);
+  }, 0);
+}
+
 /**
  * 최근 12개월 월평균을 항목별로 비교 (benchKey: 'all4' | 'preschool')
  * custom: { all4: { food: 80, ... }, preschool: {...} } — 만원 단위로 사용자가 고친 기준값
+ *
+ * 비교는 직전 마감 달까지로 한다 — 진행 중인 당월을 1개월로 세면 월평균이 낮게 왜곡된다.
+ * 보험료는 어느 항목에도 합산하지 않고 따로 빼서('excluded') 안내 문구와 숫자를 맞춘다.
  */
 export function benchmarkCompare(rows, months = 12, benchKey = 'all4', custom = null) {
   const bench = BENCHMARKS[benchKey] || BENCHMARKS.all4;
@@ -610,23 +754,34 @@ export function benchmarkCompare(rows, months = 12, benchKey = 'all4', custom = 
     return { ...d, std: edited ? Math.round(v * 10000) : d.std, defaultStd: d.std, edited };
   });
   const stdTotal = divisions.reduce((s, d) => s + d.std, 0);
-  const bounds = dataBounds(rows);
+  const bounds = closedBounds(rows);
   const { from, to } = periodRange(months === 12 ? 'Y1' : 'ALL', bounds);
   const range = expensesOnly(filterRange(rows, from, to));
   const span = Math.max(1, monthSpanList(from, to).length);
-  const byCat = new Map();
-  for (const r of range) byCat.set(r.category, (byCat.get(r.category) || 0) + r.amount);
+
+  /* 항목별로 한 건씩 배분 — 보험료는 어느 항목에도 넣지 않고 따로 뺀다 */
+  const totals = new Map(divisions.map((d) => [d.id, 0]));
+  const other = divisions.find((d) => !d.cats) || null;
+  let excludedSum = 0;
+  let measuredSum = 0;
+  for (const r of range) {
+    if (isBenchExcluded(r)) { excludedSum += r.amount; continue; }
+    measuredSum += r.amount;
+    const d = divisions.find((x) => x.cats && x.cats.includes(r.category)) || other;
+    if (d) totals.set(d.id, totals.get(d.id) + r.amount);
+  }
 
   const rowsOut = divisions.map((d) => {
-    let total = 0;
-    if (d.cats) for (const c of d.cats) total += byCat.get(c) || 0;
-    else for (const [c, v] of byCat) if (!divisions.some((x) => x.cats && x.cats.includes(c))) total += v;
-    const ours = total / span;
+    const ours = (totals.get(d.id) || 0) / span;
     return { ...d, ours, diff: ours - d.std, rate: d.std ? ours / d.std : 0 };
   });
-  const oursTotal = range.reduce((s, r) => s + r.amount, 0) / span;
+  const oursTotal = measuredSum / span;
+  const excludedTotal = excludedSum / span;
   const customized = Object.keys(over).length > 0;
-  return { bench, rows: rowsOut, oursTotal, span, from, to, stdTotal, divisions, customized, defaultTotal: bench.total };
+  return {
+    bench, rows: rowsOut, oursTotal, span, from, to, stdTotal, divisions, customized,
+    defaultTotal: bench.total, excludedMonthly: excludedTotal, partial: !!(from && to && to < dataBounds(rows).max),
+  };
 }
 
 /* ---------- 월별 남는 돈 ---------- */

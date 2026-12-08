@@ -8,12 +8,13 @@ import { diagnosisView } from './diagnosis.js';
 import { listView, listBody, filterRows } from './list.js';
 import { getSyncUrl, captureFromLocation, buildSyncLink, pullSync, pushSync, clearSyncUrl } from './sync.js';
 import { getSecretSheetUrl, setSecretSheetUrl, clearSecretSheetUrl, captureSecretSheetFromLocation, buildSecretSheetLink, normalizeSecretSheetUrl, pullSecretSheet, pushSecretSheet, mergeSecretRows } from './secret-sheet.js';
-import { dataBounds, normalizeCustomRange, monthlyBalance, isMonth, recurringStats } from './analytics.js';
-import { KRW, won, man, esc, download, debounce } from './util.js';
+import { dataBounds, normalizeCustomRange, monthlyBalance, isMonth, recurringStats, periodRange, filterRange, layerStats, benchmarkCompare } from './analytics.js';
+import { KRW, won, man, esc, download, debounce, addMonths } from './util.js';
 
 /* 화면 선택 취향은 이 기기의 localStorage에만 남긴다 (기록이 아니라 보기 설정) */
 const LS_BENCH = 'couple_ledger_bench_v1';
 const LS_CAT = 'couple_ledger_catmode_v1';
+const LS_VARONLY = 'couple_ledger_varonly_v1';
 const LS_BENCH_CUSTOM = 'couple_ledger_bench_custom_v1';
 const LS_RANGE = 'couple_ledger_period_range_v1';
 const LS_INCOME = 'couple_ledger_monthly_income_v1';
@@ -145,7 +146,7 @@ function resetBench(key, id) {
 
 /** 내역 화면의 필터·정렬 상태 — 초기화할 때도 이 모양을 쓴다 */
 function defaultListState() {
-  return { q: '', subject: '', writer: '', category: '', month: '', period: 'ALL', custom: null, sort: 'date', limit: 100 };
+  return { q: '', subject: '', writer: '', category: '', group: '', month: '', period: 'ALL', custom: null, sort: 'date', limit: 100 };
 }
 
 const app = {
@@ -159,6 +160,7 @@ const app = {
   threshold: 400000,
   bench: readChoice(LS_BENCH, 'all4', ['all4', 'preschool']),
   catMode: readChoice(LS_CAT, 'raw', ['raw', 'clean']),
+  varOnly: readChoice(LS_VARONLY, 'on', ['on', 'off']) !== 'off',
   benchCustom: readBenchCustom(),
   secretRows: readSecretRows(),
   secretActive: readSecretActive(),
@@ -225,6 +227,13 @@ function applyListRange(key, raw) {
   app.list.month = '';
   app.list.limit = 100;
   render();
+}
+
+/** 월별 남는 돈이 보고 있는 달 — 아직 안 골랐으면 기록의 마지막 달 */
+function incomeMonthNow() {
+  if (isMonth(app.incomeMonth)) return app.incomeMonth;
+  const b = dataBounds(app.rows);
+  return b.max || null;
 }
 
 /** 그 달의 가계소득(만원)을 저장한다. value가 null이면 지운다. */
@@ -825,6 +834,7 @@ async function importFiles(fileList) {
   mergeIncome(income);
   app.list.limit = 100;
   app.tab = 'home';
+  app.incomeMonth = dataBounds(app.rows).max || null;
   render();
 
   const parts = [`새로 ${res.added.toLocaleString('ko-KR')}건을 담았어요`];
@@ -863,6 +873,7 @@ function confirmClear() {
       await setMeta({ demo: false });
       app.meta.demo = false;
       app.list = defaultListState();
+      app.incomeMonth = null;
       render();
       toast('기록을 모두 지웠어요');
     },
@@ -880,6 +891,7 @@ async function loadDemo() {
     app.meta.demo = true;
     app.tab = 'home';
     app.period = 'ALL';
+    app.incomeMonth = dataBounds(app.rows).max || null;
     render();
     toast('샘플 데이터로 둘러보는 중이에요');
   };
@@ -899,6 +911,25 @@ async function loadDemo() {
 function setTab(tab) {
   if (app.tab === tab) return;
   app.tab = tab;
+  render();
+  window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+}
+
+/** 홈·패턴의 '이 내역 보기 →' — 해당 월/카테고리 필터가 걸린 내역 탭으로 바로 간다 */
+function drillDown(ds) {
+  if (ds.drill === 'month') {
+    app.list = { ...defaultListState(), month: ds.month || '', sort: 'date' };
+  } else if (ds.drill === 'cat') {
+    const next = { ...defaultListState(), sort: 'date' };
+    next.period = app.period || 'ALL';
+    next.custom = app.custom ? { ...app.custom } : null;
+    if (ds.mode === 'clean') next.group = ds.catname || '';
+    else next.category = ds.catname || '';
+    app.list = next;
+  } else {
+    return;
+  }
+  app.tab = 'list';
   render();
   window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
 }
@@ -924,6 +955,10 @@ document.addEventListener('click', (e) => {
 
   const tabBtn = e.target.closest('[data-tab]');
   if (tabBtn) { setTab(tabBtn.dataset.tab); return; }
+
+  // '이 내역 보기' 드릴다운 — data-month보다 먼저 본다(막대 선택과 겹치지 않게)
+  const drillEl = e.target.closest('[data-drill]');
+  if (drillEl) { drillDown(drillEl.dataset); return; }
 
   const periodBtn = e.target.closest('[data-period]');
   if (periodBtn) {
@@ -1054,6 +1089,11 @@ document.addEventListener('click', (e) => {
       render();
     }
     else if (a === 'cat-more') { app.catAll = !app.catAll; render(); }
+    else if (a === 'varonly-toggle') {
+      app.varOnly = app.varOnly === false;   // 기본은 켜짐(변동비만)
+      writeChoice(LS_VARONLY, app.varOnly ? 'on' : 'off');
+      render();
+    }
     else if (a === 'secret-toggle') {
       app.secretActive = !app.secretActive;
       writeSecretActive(app.secretActive);
@@ -1128,7 +1168,7 @@ document.addEventListener('input', (e) => {
   }
   if (t.matches('[data-mi-income]')) {
     const raw = String(t.value == null ? '' : t.value).trim();
-    const month = app.incomeMonth;
+    const month = incomeMonthNow();
     if (!raw) { setIncome(month, null); renderDebounced(); return; }
     const v = Number(raw.replace(',', '.'));
     if (!isFinite(v) || v < 0) return;
@@ -1307,7 +1347,7 @@ window.__ledger = {
   custom: () => JSON.parse(JSON.stringify(app.custom || {})),
   range() {
     const b = dataBounds(app.rows);
-    const mb = monthlyBalance(app.rows, app.monthlyIncome, app.incomeMonth);
+    const mb = monthlyBalance(app.rows, app.monthlyIncome, incomeMonthNow());
     return { bounds: b, month: mb.month, income: mb.incomeMan, saved: mb.saved, spent: mb.spent, left: mb.left, months: mb.months.length };
   },
   sync: () => ({ url: app.syncUrl, ok: app.syncOk, error: app.syncError, at: app.syncAt, stats: app.syncStats }),
@@ -1319,8 +1359,24 @@ window.__ledger = {
     busy: !!app.secretSheetBusy,
     link: app.secretSheetUrl ? buildSecretSheetLink(app.secretSheetUrl) : null,
   }),
-  rec: () => sortRecurring(recurringStats(app.rows, app.catMode === 'clean' ? 'clean' : 'raw'), app.recSort)
-    .map((r) => ({ memo: r.memo, months: r.months, count: r.count, total: r.total, monthlyAvg: Math.round(r.monthlyAvg), last: r.last })),
+  rec: () => {
+    const bounds = dataBounds(app.rows);
+    const { from, to } = periodRange(app.period, bounds, app.custom);
+    const recFrom = app.period === 'M1'
+      ? (addMonths(to, -5) < bounds.min ? bounds.min : addMonths(to, -5))
+      : from;
+    return sortRecurring(recurringStats(filterRange(app.rows, recFrom, to), app.catMode === 'clean' ? 'clean' : 'raw'), app.recSort)
+      .map((r) => ({ memo: r.memo, months: r.months, count: r.count, total: r.total, monthlyAvg: Math.round(r.monthlyAvg), last: r.last, children: r.children, childKind: r.childKind }));
+  },
+  layers: () => {
+    const bounds = dataBounds(app.rows);
+    const { from, to } = periodRange(app.period, bounds, app.custom);
+    return layerStats(filterRange(app.rows, from, to), app.threshold);
+  },
+  bench: () => {
+    const cmp = benchmarkCompare(app.rows, 12, app.bench === 'preschool' ? 'preschool' : 'all4', app.benchCustom);
+    return { from: cmp.from, to: cmp.to, span: cmp.span, oursTotal: Math.round(cmp.oursTotal), stdTotal: cmp.stdTotal, excluded: Math.round(cmp.excludedMonthly), partial: cmp.partial, rows: cmp.rows.map((r) => ({ name: r.name, ours: Math.round(r.ours), std: r.std })) };
+  },
   list: () => ({ ...app.list, shown: filterRows(app).length, sum: filterRows(app).reduce((s, r) => s + r.amount, 0) }),
   totals() {
     const total = app.rows.reduce((s, r) => s + r.amount, 0);

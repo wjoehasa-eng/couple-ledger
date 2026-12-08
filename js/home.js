@@ -1,7 +1,19 @@
-/* 홈 — 기간 요약, 생활비 구성, 주체/입력자 비중, 월별 추이 */
-import { dataBounds, periodRange, filterRange, summarize, splitRecurring, groupSum, monthlySeries, expensesOnly } from './analytics.js';
+/* 홈 — 이번 달 페이스, 3층 생활비 구성, 주체 비중, 월별 추이 */
+import { dataBounds, periodRange, filterRange, summarize, groupSum, monthlySeries, expensesOnly, layerStats, openMonth, benchTotal } from './analytics.js';
 import { KRW, won, man, pct, esc, colorAt, monthLabel, monthLabelKo, addMonths } from './util.js';
 import { periodBar } from './periodbar.js';
+
+const LAYERS = [
+  { key: 'fixed', name: '고정비', desc: '주거, 보험·통신, 교육·돌봄', color: '#3182F6' },
+  { key: 'variable', name: '통제가능 변동비', desc: '장보기, 외식·배달, 의류·의료·교통', color: '#00C2A8' },
+  { key: 'irregular', name: '비정기·특별비', desc: '여행, 가전·경조사, 큰 한 번 지출', color: '#FF8A3D' },
+];
+
+/** '415만' → '415만 원', '5,000원'은 그대로 */
+function manWon(n) {
+  const t = man(n);
+  return t.endsWith('원') ? t : t + ' 원';
+}
 
 export function homeView(app) {
   const rows = app.rows;
@@ -9,15 +21,14 @@ export function homeView(app) {
   const { from, to } = periodRange(app.period, bounds, app.custom);
   const range = filterRange(rows, from, to);
   const s = summarize(range);
-  const split = splitRecurring(range, app.threshold);
-  const regTotal = split.regular.reduce((a, r) => a + r.amount, 0);
-  const offTotal = split.oneOff.reduce((a, r) => a + r.amount, 0);
-  const months = s.months || 1;
-  const regShare = s.total ? regTotal / s.total : 0;
-  const offShare = s.total ? offTotal / s.total : 0;
+  const months = s.avgMonths || 1;
+
+  const lay = layerStats(range, app.threshold);
+  const layTotal = lay.total || 1;
 
   const subjects = groupSum(expensesOnly(range), (r) => r.subject);
-  const writers = groupSum(expensesOnly(range), (r) => r.writer);
+  const kidRows = expensesOnly(range).filter((r) => /아들|아기|첫째|둘째/.test(String(r.subject || '')));
+  const kidTotal = kidRows.reduce((a, r) => a + r.amount, 0);
 
   // 차트는 고른 기간의 달들을 보여 준다 (전체면 전부, 1년·3개월·1개월은 최근 12개월까지)
   const seriesFrom = app.period === 'ALL' ? bounds.min
@@ -28,7 +39,13 @@ export function homeView(app) {
   const selMonth = series.some((m) => m.month === app.chartMonth) ? app.chartMonth : to;
   const sel = series.find((m) => m.month === selMonth) || series[series.length - 1];
 
-  const topOneOff = split.oneOff.slice().sort((a, b) => b.amount - a.amount).slice(0, 5);
+  const topOneOff = lay.irregularRows
+    .filter((r) => r.amount >= app.threshold)
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, 5);
+
+  const pace = runRate(app, from, to);
+  const cutScope = months <= 1 && to === openMonth() ? '이번 달' : '이 기간';
 
   return `
 <section class="screen">
@@ -41,42 +58,47 @@ export function homeView(app) {
       <div><span class="k">월평균</span><b>${won(s.monthlyAvg)}</b></div>
       <div><span class="k">거래</span><b>${KRW.format(s.count)}건</b></div>
     </div>
+    ${s.partial ? '<p class="hero__note">월평균은 아직 진행 중인 이번 달을 빼고 마감된 달로 계산했어요.</p>' : ''}
+    ${pace}
   </div>
 
   <div class="card">
     <div class="card__head">
       <h2 class="card__title">생활비 구성</h2>
-      <button type="button" class="chip ${app.thrOpen ? 'is-on' : ''}" data-act="thr-toggle">큰 지출 ${man(app.threshold)}↑</button>
+      <button type="button" class="chip ${app.thrOpen ? 'is-on' : ''}" data-act="thr-toggle">특별비 기준 ${man(app.threshold)}↑</button>
     </div>
     <div class="stackbar stackbar--tall">
-      <span class="stackbar__seg" style="width:${(regShare * 100).toFixed(1)}%;background:#3182F6"></span>
-      <span class="stackbar__seg" style="width:${(offShare * 100).toFixed(1)}%;background:#FF8A3D"></span>
+      ${LAYERS.map((L) => `<span class="stackbar__seg" style="width:${((lay[L.key] / layTotal) * 100).toFixed(1)}%;background:${L.color}"></span>`).join('')}
     </div>
-    <div class="split-row">
-      <div>
-        <span class="k"><i class="dot" style="background:#3182F6"></i>경상 생활비</span>
-        <b>${won(regTotal)}</b>
-        <div class="s">월 ${man(regTotal / months)} · ${KRW.format(split.regular.length)}건</div>
-      </div>
-      <div>
-        <span class="k"><i class="dot" style="background:#FF8A3D"></i>일회성 큰 지출</span>
-        <b>${won(offTotal)}</b>
-        <div class="s">월 ${man(offTotal / months)} · ${KRW.format(split.oneOff.length)}건</div>
-      </div>
+    <div class="layer-list">
+      ${LAYERS.map((L) => `
+        <div class="layer-row">
+          <i class="dot" style="background:${L.color}"></i>
+          <div class="layer-row__main">
+            <div class="layer-row__name">${L.name}<span>${pct(lay[L.key] / layTotal, 0)}</span></div>
+            <div class="layer-row__sub">${L.desc}</div>
+          </div>
+          <div class="layer-row__amt"><b>${won(lay[L.key])}</b><span>월 ${man(lay[L.key] / months)}</span></div>
+        </div>`).join('')}
+    </div>
+    <div class="layer-insight">
+      <span>${cutScope} 내가 실제로 줄일 수 있는 돈</span>
+      <b>${won(lay.variable)}</b>
+      <i>전체의 ${pct(lay.variable / layTotal, 0)}</i>
     </div>
     <div class="thr-panel" ${app.thrOpen ? '' : 'hidden'}>
       <div class="thr-panel__value">
         <b>${won(app.threshold)} 이상</b>
-        <span>일회성으로 봅니다</span>
+        <span>비정기·특별비로 봅니다</span>
       </div>
-      <input type="range" min="100000" max="2000000" step="50000" value="${app.threshold}" data-act="threshold" aria-label="일회성 큰 지출 기준 금액">
+      <input type="range" min="100000" max="2000000" step="50000" value="${app.threshold}" data-act="threshold" aria-label="비정기 큰 지출 기준 금액">
       <div class="thr-panel__scale"><span>10만</span><span>50만</span><span>100만</span><span>200만</span></div>
       ${topOneOff.length ? `
         <div class="divider"></div>
         <h4 class="tiny muted" style="margin:2px 0 6px;font-weight:700">큰 지출 내역</h4>
         ${topOneOff.map((r) => `<div class="mini-row"><span class="mm">${esc(r.memo || r.category)}</span><b>${won(r.amount)}</b></div>`).join('')}
       ` : ''}
-      <p class="tiny muted" style="margin:10px 0 0;line-height:1.5">주거비·공과금·통신·보험은 금액이 커도 매달 나가는 고정비라 경상에 넣었어요.</p>
+      <p class="tiny muted" style="margin:10px 0 0;line-height:1.5">주거·보험·통신·교육은 금액이 커도 매달 나가는 고정비라 그대로 두고, 기준 금액을 넘는 한 번 지출만 비정기로 뺐어요.</p>
     </div>
   </div>
 
@@ -85,6 +107,12 @@ export function homeView(app) {
       <h2 class="card__title">주체별 비중</h2>
       <span class="tiny muted">${subjects.length}개</span>
     </div>
+    ${kidTotal ? `
+    <div class="kid-badge">
+      <span>아이 지출 합계 (아들 + 아기)</span>
+      <b>${won(kidTotal)}</b>
+      <i>${pct(kidTotal / (s.total || 1), 0)}</i>
+    </div>` : ''}
     <div class="stackbar">
       ${subjects.map((g, i) => `<span class="stackbar__seg" style="width:${(s.total ? (g.total / s.total) * 100 : 0).toFixed(1)}%;background:${colorAt(i)}"></span>`).join('')}
     </div>
@@ -95,24 +123,6 @@ export function homeView(app) {
           <div>
             <div class="legend__name">${esc(g.name)}</div>
             <div class="legend__sub">${KRW.format(g.count)}건 · 월 ${man(g.total / months)}</div>
-          </div>
-          <div class="legend__amt"><b>${won(g.total)}</b><span>${pct(s.total ? g.total / s.total : 0, 1)}</span></div>
-        </div>`).join('')}
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card__head">
-      <h2 class="card__title">입력자별 비중</h2>
-      <span class="tiny muted">누가 기록했나</span>
-    </div>
-    <div class="legend">
-      ${writers.map((g, i) => `
-        <div class="legend__row">
-          <div class="tx__icon" style="background:${colorAt(i + 3)}1F;color:${colorAt(i + 3)}">${esc((g.name || '?').slice(0, 1))}</div>
-          <div style="flex:1;min-width:0">
-            <div class="legend__name">${esc(g.name || '미지정')}</div>
-            <div class="cat__bar" style="margin:7px 0 0"><span style="width:${(s.total ? (g.total / s.total) * 100 : 0).toFixed(1)}%;background:${colorAt(i + 3)}"></span></div>
           </div>
           <div class="legend__amt"><b>${won(g.total)}</b><span>${pct(s.total ? g.total / s.total : 0, 1)}</span></div>
         </div>`).join('')}
@@ -143,7 +153,47 @@ export function homeView(app) {
           ${sel.top ? `최다 ${esc(sel.top.name)}<br><b style="font-size:12.5px;color:#191F28">${won(sel.top.total)}</b>` : '기록 없음'}
         </div>
       </div>
+      ${sel && sel.count ? `<button type="button" class="drill-btn" data-drill="month" data-month="${selMonth}">${monthLabelKo(selMonth)} 내역 보기 →</button>` : ''}
     </div>
   </div>
 </section>`;
+}
+
+/**
+ * 이번 달 지출 페이스 — 날짜가 얼마나 지났는지 vs 목표(내 목표 기준)를 얼마나 썼는지.
+ * 당월이 고른 기간에 들어 있고 당월 기록이 있을 때만 보여 준다.
+ */
+function runRate(app, from, to) {
+  const cur = openMonth();
+  if (!from || !to || cur < from || cur > to) return '';
+  const spent = expensesOnly(app.rows)
+    .filter((r) => r.date.slice(0, 7) === cur)
+    .reduce((a, r) => a + r.amount, 0);
+  if (!spent) return '';
+
+  const now = new Date();
+  const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const dayPct = Math.min(1, now.getDate() / days);
+  const target = benchTotal('preschool', app.benchCustom);
+  const burnPct = target ? spent / target : 0;
+  const projected = now.getDate() ? Math.round((spent * days) / now.getDate()) : spent;
+  const ahead = burnPct > dayPct;
+  const label = ahead ? '목표보다 빠르게 쓰고 있어요' : '목표 범위 안에 있어요';
+
+  return `
+    <div class="pace">
+      <div class="pace__head">
+        <b>이번 달 지출 페이스</b>
+        <span class="pace__tag ${ahead ? 'is-over' : 'is-ok'}">${label}</span>
+      </div>
+      <div class="pace__bar" role="img" aria-label="이달 ${pct(dayPct, 0)} 지났고 목표의 ${pct(burnPct, 0)}를 썼어요">
+        <span class="pace__fill ${ahead ? 'is-over' : ''}" style="width:${(Math.min(1, burnPct) * 100).toFixed(1)}%"></span>
+        <span class="pace__mark" style="left:${(dayPct * 100).toFixed(1)}%"></span>
+      </div>
+      <div class="pace__scale">
+        <span>날짜 ${pct(dayPct, 0)}</span>
+        <span>목표 소진 ${pct(burnPct, 0)}</span>
+      </div>
+      <p class="pace__text">이달 ${pct(dayPct, 0)} 지났는데 목표의 ${pct(burnPct, 0)}를 썼어요. <b>예상 월말 지출 ${manWon(projected)}</b> <span>(목표 ${manWon(target)})</span></p>
+    </div>`;
 }

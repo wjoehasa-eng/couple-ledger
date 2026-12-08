@@ -1,0 +1,418 @@
+"""우리집 가계부 전면 개선(작업 1~4) 검증 — 로컬 서버 + Playwright/Chromium.
+    python3 test/improvement_check.py
+    스크린샷: /workspace/downloads/couple-ledger/*.png
+
+  확인하는 것
+   [작업1] 월별 남는 돈이 수입을 지출로 더하지 않음 / 월평균·소비지표가 진행 중인 당월을 뺌 /
+           소비지표에서 보험 분리·편의점 반영
+   [작업2] 10개 생활 그룹(생필품 삼겹살·반찬이 외식으로 새지 않음, 건강 속 보험은 고정비, 배민·쿠팡이츠는 외식) /
+           카페·커피 통합(펼치면 브랜드별) / 반복 지출이 고른 기간을 따름(1개월이면 최근 6개월)
+   [작업3] 내 목표 기준 350만 원 8개 항목
+   [작업4] 홈 페이스·3층 구성·아이 지출 합계·입력자 이동 / 패턴 편의 비용·변동비만 보기·드릴다운
+   그 밖에 콘솔 에러·경고·요청 실패 0건, 모바일(390×844)·데스크톱(1280×800) 레이아웃.
+"""
+import asyncio, threading, functools, re, json, sys, tempfile, os
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from playwright.async_api import async_playwright
+
+ROOT = "/workspace/work/couple-ledger"
+PORT = 8823
+BASE = f"http://127.0.0.1:{PORT}/"
+OUT = "/workspace/downloads/couple-ledger"
+fails = []
+logs = []
+
+
+def check(label, ok, got=None):
+    print(("  OK  " if ok else "  FAIL") + " " + label + ("" if got is None else "  → " + str(got)))
+    logs.append((label, ok, got))
+    if not ok:
+        fails.append(label)
+
+
+class Q(SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+
+def serve():
+    h = functools.partial(Q, directory=ROOT)
+    threading.Thread(target=lambda: ThreadingHTTPServer(("127.0.0.1", PORT), h).serve_forever(), daemon=True).start()
+
+
+def won_of(txt):
+    m = re.search(r"([\d,]+)\s*원", txt or "")
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def num_of(txt):
+    m = re.search(r"([\d,]+)", txt or "")
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def pct_of(txt):
+    m = re.search(r"(\d+(?:\.\d+)?)%", txt or "")
+    return float(m.group(1)) if m else None
+
+
+def attach(page, bucket):
+    page.on("console", lambda m: bucket.append((m.type, m.text[:400])) if m.type in ("error", "warning") else None)
+    page.on("pageerror", lambda e: bucket.append(("pageerror", str(e)[:400])))
+    page.on("requestfailed", lambda r: bucket.append(("requestfailed", r.url)))
+
+
+async def open_demo(page):
+    await page.goto(BASE, wait_until="load")
+    await page.wait_for_timeout(700)
+    await page.click('[data-action="demo"]')
+    await page.wait_for_selector(".pace", timeout=8000)
+    await page.wait_for_timeout(3000)   # 토스트가 사라진 뒤 화면을 찍는다
+
+
+
+async def shot(page, selector, path):
+    """카드 하나를 잘리지 않게 찍는다 — 잠시 화면을 길게 만들어 스크롤 없이 담는다."""
+    vp = page.viewport_size
+    await page.set_viewport_size({"width": vp["width"], "height": 1800})
+    await page.wait_for_timeout(180)
+    try:
+        await page.locator(selector).first.screenshot(path=path)
+    finally:
+        await page.set_viewport_size({"width": vp["width"], "height": vp["height"]})
+        await page.wait_for_timeout(120)
+
+async def tab(page, name):
+    await page.click(f'[data-tab="{name}"]')
+    await page.wait_for_timeout(350)
+
+
+async def main():
+    serve()
+    console = []
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+
+        # ================= 모바일 390×844 =================
+        ctx = await browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
+        page = await ctx.new_page()
+        attach(page, console)
+        await open_demo(page)
+
+        print("\n== [작업4-1] 홈 ==")
+        view = await page.inner_text("#view")
+        check("홈: 이번 달 지출 페이스 카드", await page.locator(".pace").count() == 1)
+        pace_txt = await page.inner_text(".pace__text")
+        check("페이스 문장 형식(이달 N% 지났는데 목표의 M%…예상 월말 지출)", bool(re.search(r"이달 \d+% 지났는데 목표의 \d+%를 썼어요", pace_txt)), pace_txt)
+        check("페이스에 예상 월말 지출 표시", "예상 월말 지출" in pace_txt)
+        fill_w = await page.get_attribute(".pace__fill", "style")
+        mark_l = await page.get_attribute(".pace__mark", "style")
+        check("페이스 진행 바(채움)와 날짜 기준선 표시", "width" in (fill_w or "") and "left" in (mark_l or ""), (fill_w, mark_l))
+
+        layers = await page.locator(".layer-row").count()
+        check("생활비 구성 3층 구조(고정/변동/비정기)", layers == 3, layers)
+        layer_names = await page.locator(".layer-row__name").all_inner_texts()
+        check("3층 이름", all(k in " ".join(layer_names) for k in ["고정비", "통제가능 변동비", "비정기"]), layer_names)
+        insight = await page.inner_text(".layer-insight")
+        check("'내가 실제로 줄일 수 있는 돈' 노출", "줄일 수 있는 돈" in insight and "원" in insight, insight.replace("\n", " "))
+        lay = await page.evaluate("window.__ledger.layers()")
+        check("3층 합계 = 총지출", lay["fixed"] + lay["variable"] + lay["irregular"] == lay["total"], lay)
+        hero_total = won_of(await page.inner_text(".hero__amount"))
+        check("3층 합계가 히어로 총지출과 일치", hero_total == lay["total"], (hero_total, lay["total"]))
+        check("비정기 큰 지출(타이어)이 변동비로 새지 않음", lay["irregular"] > 0 and lay["irregularCount"] > 0)
+
+        kid = await page.inner_text(".kid-badge")
+        check("아이 지출 합계 배지", "아이 지출 합계" in kid and "아들 + 아기" in kid and "원" in kid, kid.replace("\n", " "))
+        check("홈에서 입력자별 비중 카드 제거", "입력자별 비중" not in view)
+        check("주체별 비중은 그대로", "주체별 비중" in view)
+
+        drill = page.locator('[data-drill="month"]')
+        check("월별 추이에 '이 내역 보기' 버튼", await drill.count() == 1)
+
+        # 월평균에서 진행 중인 당월 제외(1-2)
+        avg = await page.evaluate("""async () => {
+          const A = await import('/js/analytics.js');
+          const st = window.__ledger.state;
+          const b = A.dataBounds(st.rows);
+          const { from, to } = A.periodRange(st.period, b, st.custom);
+          const rows = A.filterRange(st.rows, from, to);
+          const av = A.monthlyAverage(rows);
+          const all = new Set(rows.map(r => r.date.slice(0, 7))).size;
+          const total = A.expensesOnly(rows).reduce((s, r) => s + r.amount, 0);
+          return { avg: av.avg, months: av.months, partial: av.partial, all, naive: total / all, total };
+        }""")
+        check("월평균이 진행 중인 당월을 뺐음(12개월 선택 시 11개월 기준)", avg["partial"] is True and avg["months"] == avg["all"] - 1, avg)
+        hero_avg = won_of(await page.inner_text(".hero__meta"))
+        check("히어로 월평균 = 마감된 달 기준 값", abs(hero_avg - round(avg["avg"])) <= 1, (hero_avg, round(avg["avg"])))
+        check("당월 포함 월평균이 단순 평균과 다름(보정이 실제로 걸림)", round(avg["avg"]) != round(avg["naive"]), (round(avg["avg"]), round(avg["naive"])))
+        await page.screenshot(path=f"{OUT}/mobile-home.png", full_page=True)
+        await shot(page, '.card:has(.pace)', f"{OUT}/mobile-home-pace.png")
+        await shot(page, '.card:has(.layer-insight)', f"{OUT}/mobile-home-layers.png")
+        await shot(page, '.card:has(.kid-badge)', f"{OUT}/mobile-home-kids.png")
+
+        # 1개월만 고르면 당월 그대로 (예외 조건)
+        await page.click('[data-period="M1"]')
+        await page.wait_for_timeout(400)
+        m1 = await page.evaluate("""async () => {
+          const A = await import('/js/analytics.js');
+          const st = window.__ledger.state;
+          const b = A.dataBounds(st.rows);
+          const { from, to } = A.periodRange(st.period, b, st.custom);
+          const rows = A.filterRange(st.rows, from, to);
+          const av = A.monthlyAverage(rows);
+          return { avg: av.avg, months: av.months, partial: av.partial };
+        }""")
+        check("1개월 선택 시엔 당월을 빼지 않음", m1["partial"] is False and m1["months"] == 1, m1)
+        await page.click('[data-period="ALL"]')
+        await page.wait_for_timeout(350)
+
+        # ---- 드릴다운(월) ----
+        sel_month = await page.locator(".chart__detail .m").inner_text()
+        await drill.click()
+        await page.wait_for_timeout(400)
+        check("월 드릴다운 → 내역 탭 이동", await page.locator('.tabbar__btn.is-active[data-tab="list"]').count() == 1)
+        month_sel = await page.locator('select[data-filter="month"]').input_value()
+        check("월 드릴다운 → 해당 월 필터 자동 적용", bool(month_sel) and sel_month.replace("년 ", "-").replace("월", "").strip() == month_sel, (sel_month, month_sel))
+        lis = await page.evaluate("window.__ledger.list()")
+        check("월 드릴다운 결과에 그 달 기록만", lis["shown"] > 0, lis["shown"])
+        await page.screenshot(path=f"{OUT}/mobile-list-month.png", full_page=True)
+
+        print("\n== [작업4-1] 입력자별 비중 이동 / [작업2-1] 생활 그룹 ==")
+        view_list = await page.inner_text("#view")
+        check("내역 탭에 입력자별 비중 카드", "입력자별 비중" in view_list)
+        await shot(page, '.card:has-text("입력자별 비중")', f"{OUT}/mobile-list-writers.png")
+        y_writer = (await page.locator("h2:has-text('입력자별 비중')").bounding_box())["y"]
+        y_data = (await page.locator("h2:has-text('데이터 관리')").bounding_box())["y"]
+        check("입력자별 비중이 데이터 관리 위에 있음", y_writer < y_data, (round(y_writer), round(y_data)))
+        await page.screenshot(path=f"{OUT}/mobile-list.png", full_page=True)
+
+        print("\n== [작업2] 패턴 ==")
+        await tab(page, "home")
+        await page.click('[data-period="ALL"]')
+        await page.wait_for_timeout(300)
+        await tab(page, "pattern")
+        ptxt = await page.inner_text("#view")
+        check("패턴: 편의 비용 카드", "편의 비용" in ptxt and "시간 구매비" in ptxt)
+        conv_pct = pct_of(await page.inner_text(".result.conv .result__big"))
+        calc = await page.evaluate("""async () => {
+          const A = await import('/js/analytics.js');
+          const st = window.__ledger.state;
+          const b = A.dataBounds(st.rows);
+          const { from, to } = A.periodRange(st.period, b, st.custom);
+          const G = A.groupSum(A.expensesOnly(A.filterRange(st.rows, from, to)), A.householdGroup);
+          const t = (n) => (G.find(g => g.name === n) || { total: 0 }).total;
+          return { dining: t('외식·배달·카페'), grocery: t('장보기·생필품') };
+        }""")
+        exp = round(calc["dining"] / (calc["dining"] + calc["grocery"]) * 100)
+        check("편의 비용 % = 외식/(장보기+외식)", conv_pct is not None and abs(conv_pct - exp) <= 1, (conv_pct, exp))
+
+        tog = page.locator('[data-act="varonly-toggle"]')
+        check("변동비만 보기 토글 기본 ON", await tog.get_attribute("aria-pressed") == "true")
+        note_before = await page.locator(".card__note", has_text="고정·비정기").first.inner_text()
+        await tog.click()
+        await page.wait_for_timeout(300)
+        check("토글 끄면 aria-pressed=false", await tog.get_attribute("aria-pressed") == "false")
+        note_after = await page.locator(".card__note", has_text="모든 지출").first.inner_text()
+        check("토글에 따라 안내 문구가 바뀜", note_before != note_after, (note_before[:24], note_after[:24]))
+        await tog.click()
+        await page.wait_for_timeout(300)
+        check("토글 다시 켜짐(기본 ON 유지)", await tog.get_attribute("aria-pressed") == "true")
+
+        # 생활 그룹 10개 & 카페·커피
+        await page.click('[data-catmode="clean"]')
+        await page.wait_for_timeout(350)
+        ctxt = await page.inner_text("#view")
+        check("피클 정리 안내가 10개 생활 그룹", "10개 생활 그룹" in ctxt)
+        groups = await page.evaluate("""async () => {
+          const A = await import('/js/analytics.js');
+          const st = window.__ledger.state;
+          const b = A.dataBounds(st.rows);
+          const { from, to } = A.periodRange(st.period, b, st.custom);
+          const G = A.groupSum(A.expensesOnly(A.filterRange(st.rows, from, to)), A.householdGroup);
+          return G.map(g => g.name);
+        }""")
+        check("생활 그룹이 HOUSEHOLD_GROUPS 10개 안에서만 나옴", set(groups) <= set([
+            '주거·관리비', '고정·보험·통신', '장보기·생필품', '외식·배달·카페', '아이 교육·돌봄',
+            '의료·건강', '교통·차량', '의류·미용·생활', '여행·여가', '가전·경조사·기타']), groups)
+        check("고정·보험·통신 그룹에 보험·구독이 모임", "고정·보험·통신" in groups)
+        cls = await page.evaluate("""async () => {
+          const A = await import('/js/analytics.js');
+          const g = (cat, memo) => A.householdGroup({ category: cat, memo });
+          return {
+            samgyeop: g('생필품', '삼겹살'),
+            banchan: g('생필품', '남성시장 반찬'),
+            baemin: g('식비', '배민 치킨'),
+            coupang: g('생필품', '쿠팡 선풍기'),
+            insurance: g('건강', '현대해상 보험료'),
+            gemini: g('기타', '제미나이 구독'),
+            event: g('기타', '경조사 축의금'),
+            airstar: g('생필품', '오아시스 장보기'),
+          };
+        }""")
+        check("생필품 삼겹살 → 장보기", cls["samgyeop"] == "장보기·생필품", cls["samgyeop"])
+        check("생필품 반찬 → 장보기(외식 아님)", cls["banchan"] == "장보기·생필품", cls["banchan"])
+        check("식비 배민 → 외식·배달·카페", cls["baemin"] == "외식·배달·카페", cls["baemin"])
+        check("생필품 쿠팡 선풍기 → 가전·경조사·기타", cls["coupang"] == "가전·경조사·기타", cls["coupang"])
+        check("건강 현대해상 → 고정·보험·통신", cls["insurance"] == "고정·보험·통신", cls["insurance"])
+        check("기타 제미나이 구독 → 고정·보험·통신", cls["gemini"] == "고정·보험·통신", cls["gemini"])
+        check("기타 경조사 → 가전·경조사·기타", cls["event"] == "가전·경조사·기타", cls["event"])
+        check("오아시스 장보기 → 장보기·생필품", cls["airstar"] == "장보기·생필품", cls["airstar"])
+
+        # 카페·커피 통합
+        await page.click('[data-act="rec-more"]')
+        await page.wait_for_timeout(350)
+        cafe = page.locator(".rec-item", has=page.locator(".rec__memo", has_text="카페·커피"))
+        check("반복 지출에 '카페·커피' 통합 항목", await cafe.count() >= 1, await page.locator(".rec-item").count())
+        if await cafe.count():
+            await cafe.first.locator("button.rec__row").click()
+            await page.wait_for_timeout(350)
+            panel = await page.inner_text(".rec-item.is-open .rec__panel")
+            check("펼치면 '브랜드별' 비중", "브랜드별" in panel, panel[:60].replace("\n", " "))
+            check("브랜드별 children에 스타벅스·메가커피", ("스타벅스" in panel) and ("메가커피" in panel), panel[:120].replace("\n", " "))
+            await page.screenshot(path=f"{OUT}/mobile-pattern-cafe.png", full_page=True)
+            await shot(page, '.rec-item.is-open', f"{OUT}/mobile-pattern-cafe-row.png")
+            await cafe.first.locator("button.rec__row").click()
+            await page.wait_for_timeout(250)
+
+        # 1개월 → 최근 6개월 안내
+        await page.click('[data-period="M1"]')
+        await page.wait_for_timeout(400)
+        m1txt = await page.inner_text("#view")
+        check("1개월 선택 시 반복 지출은 최근 6개월 기준 안내", "최근 6개월" in m1txt)
+        await page.click('[data-period="ALL"]')
+        await page.wait_for_timeout(350)
+
+        # 카테고리 → 이 내역 보기
+        cat = page.locator(".cat", has_text="외식·배달·카페").first
+        await cat.click()
+        await page.wait_for_timeout(300)
+        drill_cat = page.locator('[data-drill="cat"]')
+        check("카테고리 상세에 '이 내역 보기' 버튼", await drill_cat.count() == 1)
+        await page.screenshot(path=f"{OUT}/mobile-pattern.png", full_page=True)
+        await shot(page, '.card:has(.result.conv)', f"{OUT}/mobile-pattern-convenience.png")
+        await shot(page, '.card:has([data-act="varonly-toggle"])', f"{OUT}/mobile-pattern-toggle.png")
+        exp_cat = await page.evaluate("""async () => {
+          const A = await import('/js/analytics.js');
+          const st = window.__ledger.state;
+          const b = A.dataBounds(st.rows);
+          const { from, to } = A.periodRange(st.period, b, st.custom);
+          return A.filterRange(st.rows, from, to).filter(r => r.type !== '수입' && A.householdGroup(r) === '외식·배달·카페').length;
+        }""")
+        await drill_cat.click()
+        await page.wait_for_timeout(400)
+        gsel = await page.locator('select[data-filter="group"]').input_value()
+        check("카테고리 드릴다운 → 생활 그룹 필터 적용", gsel == "외식·배달·카페", gsel)
+        lis2 = await page.evaluate("window.__ledger.list()")
+        check("드릴다운 건수가 그 그룹 건수와 같음", lis2["shown"] == exp_cat, (lis2["shown"], exp_cat))
+        check("드릴다운 후 내역 탭", await page.locator('.tabbar__btn.is-active[data-tab="list"]').count() == 1)
+        await page.screenshot(path=f"{OUT}/mobile-list-group.png", full_page=True)
+        await shot(page, '.filters', f"{OUT}/mobile-list-filter.png")
+
+        print("\n== [작업3·1] 진단 ==")
+        await tab(page, "diagnosis")
+        await page.click('[data-bench="preschool"]')
+        await page.wait_for_timeout(350)
+        dsub = await page.inner_text(".result__sub")
+        check("내 목표 기준 합계 350만 원", "3,500,000" in dsub, dsub.replace("\n", " "))
+        bDivs = await page.locator(".bench__row").count()
+        check("내 목표 기준 8개 항목", bDivs == 8, bDivs)
+        bn = await page.evaluate("window.__ledger.bench()")
+        check("비교 기간이 직전 마감 달까지(2026-11)", bn["to"] == "2026-11", (bn["from"], bn["to"], bn["span"]))
+        check("진행 중인 당월을 빼고 비교(기록이 12개월이면 마감 11개월)", bn["span"] >= 11 and bn["partial"] is True, bn["span"])
+        check("보험료는 비교에서 분리", bn["excluded"] > 0, bn["excluded"])
+        ssum = sum(r["ours"] for r in bn["rows"])
+        check("항목 합계 = 비교 총액(보험 미포함)", abs(ssum - bn["oursTotal"]) <= len(bn["rows"]), (ssum, bn["oursTotal"]))
+        check("보건 항목에 보험료가 섞이지 않음", all(not (r["name"] == "보건" and r["ours"] >= bn["excluded"] * 0.9 and r["ours"] > 0) for r in bn["rows"]), bn["rows"])
+        dtxt = await page.inner_text("#view")
+        check("보험 분리 안내 문구", "보험료" in dtxt and "비교에서 뺐어요" in dtxt)
+        gro = await page.evaluate("""async () => {
+          const A = await import('/js/analytics.js');
+          const st = window.__ledger.state;
+          const cmp = A.benchmarkCompare(st.rows, 12, 'all4');
+          const g = cmp.rows.find(r => r.id === 'grocery');
+          const b = A.closedBounds(st.rows);
+          const { from, to } = A.periodRange('Y1', b);
+          const rows = A.filterRange(st.rows, from, to);
+          const expected = rows.filter(r => r.type !== '수입' && (r.category === '생필품' || r.category === '편의점'))
+            .reduce((s, r) => s + r.amount, 0) / cmp.span;
+          return { ours: g.ours, expected };
+        }""")
+        check("식료품 항목에 생필품+편의점이 반영", abs(gro["ours"] - gro["expected"]) <= 1, gro)
+
+        # 월별 남는 돈 — 소득 입력 후 남는 돈 계산
+        await page.locator("[data-mi-income]").fill("500")
+        await page.wait_for_timeout(700)
+        left = won_of(await page.inner_text("#mi-left"))
+        spent = await page.evaluate("window.__ledger.range().spent")
+        check("월별 남는 돈 = 500만 − 그 달 지출", left == 5000000 - spent, (left, spent))
+        await page.screenshot(path=f"{OUT}/mobile-diagnosis.png", full_page=True)
+        await shot(page, '.card.mi', f"{OUT}/mobile-diagnosis-balance.png")
+        await shot(page, '.card:has(.bench-list)', f"{OUT}/mobile-diagnosis-bench.png")
+
+        # 변동비만 보기 토글 유지(재방문)
+        await page.reload(wait_until="load")
+        await page.wait_for_timeout(900)
+        await tab(page, "pattern")
+        check("새로 열어도 변동비만 보기 기본 ON 유지", await page.locator('[data-act="varonly-toggle"]').get_attribute("aria-pressed") == "true")
+
+        print("\n== [작업1-1] 수입이 지출로 더해지지 않는지 (CSV) ==")
+        ctx2 = await browser.new_context(viewport={"width": 390, "height": 844})
+        page2 = await ctx2.new_page()
+        attach(page2, console)
+        csv = ("날짜,입금/출금,입력자,주체,카테고리,지불 방식,메모,금액\n"
+               "2026-11-01,출금,나,우리,식비,카드,점심,12000\n"
+               "2026-11-02,출금,나,우리,생필품,카드,장보기,35000\n"
+               "2026-11-05,입금,나,우리,수입,계좌,월급,5000000\n")
+        f = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8")
+        f.write(csv); f.close()
+        await page2.goto(BASE, wait_until="load")
+        await page2.wait_for_timeout(600)
+        await page2.set_input_files("#csvInput", f.name)
+        await page2.wait_for_timeout(1200)
+        await tab(page2, "diagnosis")
+        await page2.locator("[data-mi-income]").fill("500")
+        await page2.wait_for_timeout(700)
+        mi_spend = won_of(await page2.inner_text("#mi-spend"))
+        check("진단 카드 지출 = 47,000원(수입 5,000,000 제외)", mi_spend == 47000, mi_spend)
+        row_txt = await page2.inner_text(".mi-table")
+        check("월별 표 지출 칸도 수입 제외", "5,047,000" not in row_txt and "4.7만" in row_txt, row_txt.replace("\n", " / ")[:160])
+        left2 = won_of(await page2.inner_text("#mi-left"))
+        check("남는 돈 = 4,953,000원", left2 == 4953000, left2)
+        await page2.screenshot(path=f"{OUT}/mobile-diagnosis-income.png", full_page=True)
+        os.unlink(f.name)
+
+        print("\n== 콘솔 ==")
+        bad = [c for c in console if c[0] in ("error", "pageerror", "requestfailed")]
+        warn = [c for c in console if c[0] == "warning"]
+        check("콘솔 에러·페이지 에러·요청 실패 0건", not bad, bad[:5])
+        check("콘솔 경고 0건", not warn, warn[:5])
+
+        # ================= 데스크톱 1280×800 =================
+        print("\n== 데스크톱 1280×800 ==")
+        dctx = await browser.new_context(viewport={"width": 1280, "height": 800})
+        dp = await dctx.new_page()
+        dc = []
+        attach(dp, dc)
+        await open_demo(dp)
+        await dp.wait_for_timeout(400)
+        box = await dp.locator(".app").bounding_box()
+        check("데스크톱에서 앱 폭이 480px로 중앙 정렬", abs(box["width"] - 480) < 2 and box["x"] > 300, box)
+        await dp.screenshot(path=f"{OUT}/desktop-home.png", full_page=True)
+        await tab(dp, "pattern")
+        await dp.screenshot(path=f"{OUT}/desktop-pattern.png", full_page=True)
+        await tab(dp, "diagnosis")
+        await dp.screenshot(path=f"{OUT}/desktop-diagnosis.png", full_page=True)
+        await tab(dp, "list")
+        await dp.screenshot(path=f"{OUT}/desktop-list.png", full_page=True)
+        hscroll = await dp.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1")
+        check("데스크톱 가로 스크롤 없음", not hscroll)
+        bad2 = [c for c in dc if c[0] in ("error", "pageerror", "requestfailed")]
+        check("데스크톱 콘솔 에러 0건", not bad2, bad2[:3])
+
+        await browser.close()
+
+    print("\n===== 결과:", "전부 통과" if not fails else f"{len(fails)}건 실패", "=====")
+    for f_ in fails:
+        print("  -", f_)
+    sys.exit(1 if fails else 0)
+
+
+asyncio.run(main())

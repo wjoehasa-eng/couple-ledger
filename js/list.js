@@ -1,6 +1,6 @@
 /* 내역 — 검색·기간·필터·정렬 + 데이터 관리 */
-import { PERIODS, dataBounds, periodRange, filterRange, summarize, isMonth } from './analytics.js';
-import { won, man, esc, dateLabel, dowLabel, colorAt, monthLabel, monthLabelKo, monthSpanList } from './util.js';
+import { PERIODS, dataBounds, periodRange, filterRange, summarize, isMonth, expensesOnly, groupSum, householdGroup, HOUSEHOLD_GROUPS } from './analytics.js';
+import { won, man, pct, esc, dateLabel, dowLabel, colorAt, monthLabel, monthLabelKo, monthSpanList } from './util.js';
 
 function optionList(values, selected, allLabel) {
   return `<option value="">${allLabel}</option>` + values.map((v) =>
@@ -28,6 +28,7 @@ export function filterRows(app) {
     if (f.subject && r.subject !== f.subject) return false;
     if (f.writer && r.writer !== f.writer) return false;
     if (f.category && r.category !== f.category) return false;
+    if (f.group && householdGroup(r) !== f.group) return false;
     if (q) {
       const hay = (r.memo + ' ' + r.category + ' ' + r.subject + ' ' + r.writer).toLowerCase();
       if (!hay.includes(q)) return false;
@@ -113,6 +114,10 @@ export function listView(app) {
   const subjects = [...new Set(app.rows.map((r) => r.subject).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const writers = [...new Set(app.rows.map((r) => r.writer).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const f = app.list;
+  /* 입력자별 비중 — 지금 보고 있는 조건의 지출만 센다 */
+  const shownRows = filterRows(app);
+  const writerStats = groupSum(expensesOnly(shownRows), (r) => r.writer);
+  const writerTotal = writerStats.reduce((s, g) => s + g.total, 0);
   const period = f.month ? '' : (f.period || '');
   const span = listPeriodRange(app);
   const bounds = dataBounds(app.rows);
@@ -137,15 +142,35 @@ export function listView(app) {
       <select class="select-chip ${f.subject ? 'is-on' : ''}" data-filter="subject" aria-label="주체 필터">${optionList(subjects, f.subject, '주체 전체')}</select>
       <select class="select-chip ${f.writer ? 'is-on' : ''}" data-filter="writer" aria-label="입력자 필터">${optionList(writers, f.writer, '입력자 전체')}</select>
       <select class="select-chip ${f.category ? 'is-on' : ''}" data-filter="category" aria-label="카테고리 필터">${optionList(cats, f.category, '카테고리 전체')}</select>
+      <select class="select-chip ${f.group ? 'is-on' : ''}" data-filter="group" aria-label="생활 그룹 필터">${optionList(HOUSEHOLD_GROUPS, f.group, '생활 그룹 전체')}</select>
     </div>
     <div class="chiprow">
       <button type="button" class="chip ${f.sort === 'date' ? 'is-on' : 'chip--ghost'}" data-sort="date">최신순</button>
       <button type="button" class="chip ${f.sort === 'amount' ? 'is-on' : 'chip--ghost'}" data-sort="amount">금액 큰 순</button>
-      ${(f.q || f.month || f.subject || f.writer || f.category || (f.period && f.period !== 'ALL')) ? '<button type="button" class="chip chip--ghost" data-act="filter-reset">필터 초기화</button>' : ''}
+      ${(f.q || f.month || f.subject || f.writer || f.category || f.group || (f.period && f.period !== 'ALL')) ? '<button type="button" class="chip chip--ghost" data-act="filter-reset">필터 초기화</button>' : ''}
     </div>
   </div>
 
   <div id="listBody">${listBody(app)}</div>
+
+  <div class="card">
+    <div class="card__head">
+      <h2 class="card__title">입력자별 비중</h2>
+      <span class="tiny muted">누가 기록했나</span>
+    </div>
+    ${writerStats.length ? `<div class="legend">
+      ${writerStats.map((g, i) => `
+        <div class="legend__row">
+          <div class="tx__icon" style="background:${colorAt(i + 3)}1F;color:${colorAt(i + 3)}">${esc((g.name || '?').slice(0, 1))}</div>
+          <div style="flex:1;min-width:0">
+            <div class="legend__name">${esc(g.name || '미지정')}</div>
+            <div class="cat__bar" style="margin:7px 0 0"><span style="width:${(writerTotal ? (g.total / writerTotal) * 100 : 0).toFixed(1)}%;background:${colorAt(i + 3)}"></span></div>
+          </div>
+          <div class="legend__amt"><b>${won(g.total)}</b><span>${pct(writerTotal ? g.total / writerTotal : 0, 1)}</span></div>
+        </div>`).join('')}
+    </div>` : '<p class="tiny muted">이 조건에는 입력자가 적힌 지출이 없어요.</p>'}
+    <p class="card__note">위에서 고른 조건(검색·기간·필터)에 맞는 지출만 세요.</p>
+  </div>
 
   <div class="card">
     <div class="card__head">

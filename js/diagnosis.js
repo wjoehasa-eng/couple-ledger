@@ -1,6 +1,6 @@
 /* 재무진단 — 소비지표 비교(기준 수정 가능) + 월별 남는 돈 */
 import { BENCHMARKS, benchmarkCompare, monthlyBalance } from './analytics.js';
-import { won, man, esc, monthLabelKo } from './util.js';
+import { won, man, esc, monthLabel, monthLabelKo } from './util.js';
 
 const PENCIL = '<svg class="pill-ic" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M11.3 2.2a1.4 1.4 0 0 1 2 2L5.6 11.9l-2.7.8.8-2.7 7.6-7.8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
 
@@ -31,7 +31,7 @@ export function diagnosisView(app) {
       <button type="button" class="seg__btn ${benchKey === 'all4' ? 'is-active' : ''}" data-bench="all4" aria-pressed="${benchKey === 'all4'}">4인 전체 평균</button>
       <button type="button" class="seg__btn ${benchKey === 'preschool' ? 'is-active' : ''}" data-bench="preschool" aria-pressed="${benchKey === 'preschool'}">내 목표 기준</button>
     </div>
-    <p class="cat-mode-note">${cmp.customized && !edit ? '<span class="badge">수정한 기준</span> ' : ''}최근 12개월 월평균과 비교해요.${edit ? ' 항목별 기준값을 만원 단위로 고치면 합계·비율이 바로 다시 계산돼요.' : editable ? ' 기준 금액을 누르면 항목별로 고칠 수 있어요.' : ' 국가데이터처 공식 통계라 기준 금액은 고칠 수 없어요.'}</p>
+    <p class="cat-mode-note">${cmp.customized && !edit ? '<span class="badge">수정한 기준</span> ' : ''}${cmp.from && cmp.to ? `최근 12개월(${monthLabel(cmp.from)}–${monthLabel(cmp.to)}) ` : '최근 12개월 '}월평균과 비교해요.${cmp.partial ? ' 이번 달은 아직 진행 중이라 빼고 계산했어요.' : ''}${edit ? ' 항목별 기준값을 만원 단위로 고치면 합계·비율이 바로 다시 계산돼요.' : editable ? ' 기준 금액을 누르면 항목별로 고칠 수 있어요.' : ' 국가데이터처 공식 통계라 기준 금액은 고칠 수 없어요.'}</p>
     <div class="result">
       <div class="result__label">${esc(bench.short)} 대비</div>
       <div class="result__big">${totalRate ? Math.round(totalRate * 100) + '%' : '–'}</div>
@@ -68,7 +68,7 @@ export function diagnosisView(app) {
         </div>`).join('')}
     </div>
 
-    <p class="card__note">${esc(bench.note)} 이 가계부는 부부가 함께 쓰는 생활비만 담고 있어 개인 용돈·보험료·대출 이자는 따로 더해 비교해야 해요. 항목은 카테고리 이름을 기준으로 비슷한 항목끼리 묶었어요.</p>
+    <p class="card__note">${esc(bench.note)} 이 가계부는 부부가 함께 쓰는 생활비만 담고 있어 개인 용돈·대출 이자는 따로 더해 비교해야 해요.${cmp.excludedMonthly ? ` 보험료 월 ${man(cmp.excludedMonthly)}은 어느 항목에도 섞지 않고 비교에서 뺐어요.` : ''} 항목은 카테고리 이름을 기준으로 비슷한 항목끼리 묶었어요.</p>
   </div>
 
   ${balanceCard(app, mb)}
@@ -168,7 +168,9 @@ function balanceCard(app, mb) {
 
 function spendOf(app, month) {
   let sum = 0;
-  for (const r of app.rows) if (r.date.slice(0, 7) === month) sum += r.amount;
+  for (const r of app.rows) {
+    if (r.type !== '수입' && r.date.slice(0, 7) === month) sum += r.amount;
+  }
   return sum;
 }
 

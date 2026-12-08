@@ -1,6 +1,9 @@
-/* 패턴 — 카테고리 순위, 연도별 변화, 요일·월중, 반복 지출 */
-import { dataBounds, periodRange, filterRange, summarize, categoryStats, yoyStats, weekdayStats, monthPartStats, recurringStats } from './analytics.js';
-import { KRW, won, man, pct, esc, monthLabel, monthLabelKo, colorAt } from './util.js';
+/* 패턴 — 카테고리 순위, 연도별 변화, 편의 비용, 요일·월중, 반복 지출 */
+import {
+  dataBounds, periodRange, filterRange, summarize, categoryStats, yoyStats, weekdayStats, monthPartStats,
+  recurringStats, groupSum, expensesOnly, householdGroup, variableOnly,
+} from './analytics.js';
+import { KRW, won, man, pct, esc, monthLabel, monthLabelKo, colorAt, addMonths } from './util.js';
 import { periodBar } from './periodbar.js';
 
 const DOW = ['일', '월', '화', '수', '목', '금', '토'];
@@ -37,19 +40,36 @@ export function patternView(app) {
   const { from, to } = periodRange(app.period, bounds, app.custom);
   const range = filterRange(rows, from, to);
   const s = summarize(range);
-  const months = s.months || 1;
+  const months = s.avgMonths || 1;
   const catMode = app.catMode === 'clean' ? 'clean' : 'raw';
   const allCats = categoryStats(range, months, { mode: catMode, from, to });
   const cats = app.catAll ? allCats : allCats.slice(0, 10);
   const yoy = yoyStats(rows);
-  const wd = weekdayStats(range);
-  const mp = monthPartStats(range);
+
+  /* 변동비만 보기 — 고정비·비정기 지출을 빼야 주말 외식 쏠림 같은 진짜 습관이 보인다 */
+  const varOnly = app.varOnly !== false;
+  const habitRows = varOnly ? variableOnly(range, app.threshold) : expensesOnly(range);
+  const wd = weekdayStats(habitRows);
+  const mp = monthPartStats(habitRows);
+
+  /* 편의 비용(시간 구매비) — 장보기 대신 사 먹는 비중 */
+  const groups = groupSum(expensesOnly(range), householdGroup);
+  const gTotal = (name) => (groups.find((g) => g.name === name) || { total: 0 }).total;
+  const dining = gTotal('외식·배달·카페');
+  const grocery = gTotal('장보기·생필품');
+  const convBase = dining + grocery;
+  const convShare = convBase ? dining / convBase : 0;
+  const fixedShare = 1 - convShare;
+
+  /* 반복 지출 — 3개월·1년 필터는 그 기간, 1개월은 반복을 보기엔 짧아 최근 6개월로 본다 */
+  const m1 = app.period === 'M1';
+  const recFrom = m1 ? (addMonths(to, -5) < bounds.min ? bounds.min : addMonths(to, -5)) : from;
+  const recRange = m1 ? filterRange(rows, recFrom, to) : range;
   const recSort = recSortId(app.recSort);
-  const rec = sortRecurring(recurringStats(rows, catMode), recSort);
+  const rec = sortRecurring(recurringStats(recRange, catMode), recSort);
   const maxCat = Math.max(1, cats[0] ? cats[0].total : 1);
   const maxWd = Math.max(1, ...wd.avg);
   const recShown = app.recOpen ? rec : rec.slice(0, 8);
-  const totalShare = s.total || 1;
 
   return `
 <section class="screen">
@@ -64,7 +84,7 @@ export function patternView(app) {
       <button type="button" class="seg__btn ${catMode === 'raw' ? 'is-active' : ''}" data-catmode="raw" aria-pressed="${catMode === 'raw'}">원본 분류</button>
       <button type="button" class="seg__btn ${catMode === 'clean' ? 'is-active' : ''}" data-catmode="clean" aria-pressed="${catMode === 'clean'}">피클 정리</button>
     </div>
-    ${catMode === 'clean' ? `<p class="cat-mode-note">원본 카테고리 ${new Set(range.map((r) => r.category)).size}개를 9개 생활 그룹으로 묶었어요. 저장된 기록은 바뀌지 않아요.</p>` : ''}
+    ${catMode === 'clean' ? `<p class="cat-mode-note">원본 카테고리 ${new Set(range.map((r) => r.category)).size}개를 10개 생활 그룹으로 묶었어요. 저장된 기록은 바뀌지 않아요.</p>` : ''}
     <div class="cat-list">
       ${cats.map((c, i) => {
         const open = app.openCat === c.name;
@@ -88,12 +108,42 @@ export function patternView(app) {
               ${c.trend.map((v) => `<span title="${v ? man(v) : '0원'}" style="height:${Math.max(3, (v / Math.max(1, ...c.trend)) * 100).toFixed(1)}%"></span>`).join('')}
             </div>
             <div class="tiny muted" style="margin-top:6px">${c.trendFrom ? `${monthLabel(c.trendFrom)} – ${monthLabel(c.trendTo)} · ${c.trendMonths}개월 흐름` : '흐름 없음'}</div>
+            <button type="button" class="drill-btn" data-drill="cat" data-catname="${esc(c.name)}" data-mode="${catMode}">이 내역 보기 →</button>
           </div>` : ''}
         </div>`;
       }).join('')}
     </div>
     ${allCats.length ? '' : '<p class="tiny muted">이 기간에는 기록이 없어요.</p>'}
     ${allCats.length > 10 ? `<button type="button" class="more-btn" data-act="cat-more">${app.catAll ? '접기' : `카테고리 ${allCats.length}개 모두 보기`}</button>` : ''}
+  </div>
+
+  <div class="card">
+    <div class="card__head">
+      <h2 class="card__title">편의 비용 <span class="card__title-sub">시간 구매비</span></h2>
+      <span class="tiny muted">월 ${convBase ? man(convBase / months) : '–'}</span>
+    </div>
+    <div class="result conv">
+      <div class="result__label">외식·배달·카페 비중</div>
+      <div class="result__big">${convBase ? pct(convShare, 0) : '–'}</div>
+      <div class="result__sub">${convInsight(dining, grocery, months)}</div>
+    </div>
+    <div class="stackbar conv__bar">
+      <span class="stackbar__seg" style="width:${(fixedShare * 100).toFixed(1)}%;background:#00C2A8"></span>
+      <span class="stackbar__seg" style="width:${(convShare * 100).toFixed(1)}%;background:#FF8A3D"></span>
+    </div>
+    <div class="split-row">
+      <div>
+        <span class="k"><i class="dot" style="background:#00C2A8"></i>장보기·생필품</span>
+        <b>${man(grocery)}</b>
+        <div class="s">월 ${man(grocery / months)}</div>
+      </div>
+      <div>
+        <span class="k"><i class="dot" style="background:#FF8A3D"></i>외식·배달·카페</span>
+        <b>${man(dining)}</b>
+        <div class="s">월 ${man(dining / months)}</div>
+      </div>
+    </div>
+    <p class="card__note">장보기와 외식·배달을 합친 돈 중 외식·배달이 차지하는 비중이에요. 집밥을 사 먹는 쪽으로 바꾼 '시간 구매비'라, 아이 돌보느라 바쁜 달에 이 비율이 올라가요. 피클 정리 기준으로 셉니다.</p>
   </div>
 
   ${yoy ? `
@@ -129,7 +179,7 @@ export function patternView(app) {
   <div class="card">
     <div class="card__head">
       <h2 class="card__title">요일별 소비</h2>
-      <span class="tiny muted">하루 평균</span>
+      <button type="button" class="chip ${varOnly ? 'is-on' : 'chip--ghost'}" data-act="varonly-toggle" aria-pressed="${varOnly}">변동비만 보기</button>
     </div>
     <div class="wd">
       ${wd.avg.map((v, i) => `
@@ -150,13 +200,15 @@ export function patternView(app) {
         <div class="s">전체의 ${pct(wd.weekendShare, 1)}</div>
       </div>
     </div>
-    <p class="card__note">기록이 있는 날만 세어 하루 평균을 냈어요.</p>
+    <p class="card__note">${varOnly
+      ? '관리비·학원비·보험료·여행 같은 고정·비정기 지출을 빼고 변동 소비만 셌어요. 기록이 있는 날만 세어 하루 평균을 냈어요.'
+      : '모든 지출을 셌어요. 고정비가 섞여 있어 실제 소비 습관은 흐려질 수 있어요.'}</p>
   </div>
 
   <div class="card">
     <div class="card__head">
       <h2 class="card__title">월중 소비</h2>
-      <span class="tiny muted">초·중·말</span>
+      <span class="tiny muted">${varOnly ? '변동비만' : '전체'} · 초·중·말</span>
     </div>
     <div class="stackbar stackbar--tall">
       ${mp.parts.map((p, i) => `<span class="stackbar__seg" style="width:${(p.share * 100).toFixed(1)}%;background:${['#4FB0FF', '#3182F6', '#1B64DA'][i]}"></span>`).join('')}
@@ -169,7 +221,7 @@ export function patternView(app) {
           <span class="v">${pct(p.share, 0)} · ${man(p.total)}</span>
         </div>`).join('')}
     </div>
-    <p class="card__note">${partInsight(mp)}</p>
+    <p class="card__note">${mp.total ? partInsight(mp) : '이 기간에는 기록이 없어요.'}</p>
   </div>
 
   <div class="card">
@@ -177,16 +229,17 @@ export function patternView(app) {
       <h2 class="card__title">반복 지출</h2>
       <span class="tiny muted">${catMode === 'clean' ? '브랜드·품목으로 묶음' : '3개월 이상 반복'}</span>
     </div>
+    ${m1 ? `<p class="cat-mode-note">1개월만 고르면 반복을 보기엔 짧아서, 최근 6개월(${monthLabel(recFrom)}–${monthLabel(to)}) 기록으로 찾았어요.</p>` : ''}
     ${rec.length > 1 ? `
     <div class="chiprow rec__sorts" role="group" aria-label="반복 지출 정렬 기준">
-      ${REC_SORTS.map((s) => `<button type="button" class="chip ${recSort === s.id ? 'is-on' : 'chip--ghost'}" data-recsort="${s.id}" aria-pressed="${recSort === s.id}">${s.label}</button>`).join('')}
+      ${REC_SORTS.map((x) => `<button type="button" class="chip ${recSort === x.id ? 'is-on' : 'chip--ghost'}" data-recsort="${x.id}" aria-pressed="${recSort === x.id}">${x.label}</button>`).join('')}
     </div>` : ''}
     <div class="rec">
       ${recShown.map((r) => recRow(r, app, catMode, recSort)).join('') || '<p class="tiny muted">반복되는 지출을 찾지 못했어요.</p>'}
     </div>
     ${rec.length > 8 ? `<button type="button" class="more-btn" data-act="rec-more">${app.recOpen ? '접기' : `전체 ${rec.length}개 보기`}</button>` : ''}
     <p class="card__note">${catMode === 'clean'
-      ? '같은 브랜드·품목은 하나로 합쳐서 총액을 보여 줘요. 항목을 누르면 안에 들어간 원래 메모와 건수·금액을 그대로 볼 수 있어요. 월 금액은 처음~마지막 달 기준으로 나눈 값이에요.'
+      ? '같은 브랜드·품목은 하나로 합쳐서 총액을 보여 줘요. 항목을 누르면 안에 들어간 원래 메모(또는 브랜드)와 건수·금액을 그대로 볼 수 있어요. 월 금액은 처음~마지막 달 기준으로 나눈 값이에요.'
       : '같은 메모가 여러 달에 걸쳐 나온 항목을 묶었어요. 월 금액은 처음~마지막 달 기준으로 나눈 값이에요.'}</p>
   </div>
 </section>`;
@@ -212,12 +265,14 @@ function recRow(r, app, catMode, recSort = 'months') {
 
   const open = app.openRec === r.key;
   const many = r.children.length > 10;
+  const kidTitle = r.childKind === 'brand' ? '브랜드별' : '원래 적힌 메모';
+  const kidHint = r.childKind === 'brand' ? `${r.children.length}개 브랜드 · 금액 큰 순` : `${r.children.length}가지 · 금액 큰 순`;
   return `
   <div class="rec-item ${open ? 'is-open' : ''}">
     <button type="button" class="rec__row rec__row--btn" data-act="rec-item" data-reckey="${esc(r.key)}" aria-expanded="${open}">${body}</button>
     ${open ? `
     <div class="rec__panel ${many ? 'rec__panel--scroll' : ''}">
-      <div class="rec__panel-head">원래 적힌 메모 <span>${r.children.length}가지 · 금액 큰 순</span></div>
+      <div class="rec__panel-head">${kidTitle} <span>${kidHint}</span></div>
       ${r.children.map((c) => `
         <div class="rec__kid">
           <span class="mm">${esc(c.memo)}</span>
@@ -227,6 +282,14 @@ function recRow(r, app, catMode, recSort = 'months') {
     </div>
     ${many ? '<p class="rec__more-hint">메모 칸을 위아래로 넘기면 더 볼 수 있어요</p>' : ''}` : ''}
   </div>`;
+}
+
+function convInsight(dining, grocery, months) {
+  if (!dining && !grocery) return '이 기간에는 장보기·외식 기록이 없어요.';
+  if (dining > grocery) {
+    return `사 먹는 데 월 <b>${man(dining / months)}</b>, 장보는 데 월 <b>${man(grocery / months)}</b>을 썼어요. 장보기보다 외식·배달이 많아요.`;
+  }
+  return `사 먹는 데 월 <b>${man(dining / months)}</b>, 장보는 데 월 <b>${man(grocery / months)}</b>을 썼어요. 장보기 중심으로 쓰고 있어요.`;
 }
 
 function partInsight(mp) {
