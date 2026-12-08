@@ -51,6 +51,10 @@ async def main():
           const bean = rows.filter(r => /삼겹|반찬/.test(r.memo)).map(r => A.householdGroup(r));
           const ins = rows.filter(r => /현대해상|미래에셋|보험/.test(r.memo)).map(r => [r.category, A.householdGroup(r)]);
           const deliv = rows.filter(r => /배민|쿠팡이츠|요기요/.test(r.memo)).map(r => A.householdGroup(r));
+          const yoy = A.yoyStats(st.rows);
+          const pc = A.benchmarkCompare(st.rows, 12, 'preschool');
+          const pSum = Math.round(pc.rows.reduce((s, r) => s + r.ours, 0));
+          const cafe = rows.filter(r => /쿠팡이츠/.test(r.memo)).map(r => A.brandRoot(r.memo));
           return {
             total: st.rows.length, income, groups, map, lay: { fixed: lay.fixed, variable: lay.variable, irregular: lay.irregular, total: lay.total },
             avg: av.avg, avgMonths: av.months, partial: av.partial,
@@ -58,10 +62,13 @@ async def main():
             p: { from: benchP.from, to: benchP.to, span: benchP.span, ours: Math.round(benchP.oursTotal), excluded: Math.round(benchP.excludedMonthly), std: benchP.stdTotal },
             a: { from: benchA.from, to: benchA.to, span: benchA.span, ours: Math.round(benchA.oursTotal), excluded: Math.round(benchA.excludedMonthly), std: benchA.stdTotal },
             bean, ins, deliv,
+            pSum, pOurs: Math.round(pc.oursTotal), pFood: Math.round(pc.rows.find(r => r.id === 'food').ours),
+            yoy: yoy ? { prev: yoy.prevYear, now: yoy.nowYear, prevMonths: yoy.prevMonths, nowMonths: yoy.nowMonths, partial: yoy.partial } : null,
+            cafe,
           };
         }""")
 
-        print(json.dumps({k: out[k] for k in ("total", "income", "bounds", "closed", "avg", "avgMonths", "partial", "lay", "p", "a")},
+        print(json.dumps({k: out[k] for k in ("total", "income", "bounds", "closed", "avg", "avgMonths", "partial", "lay", "p", "a", "pSum", "pOurs", "pFood", "yoy")},
                          ensure_ascii=False, indent=1))
         print("\n카테고리 → 생활 그룹(건수):")
         for cat, m in sorted(out["map"].items(), key=lambda x: -sum(x[1].values())):
@@ -70,6 +77,7 @@ async def main():
         print("삼겹/반찬 →", collections.Counter(out["bean"]))
         print("보험 메모 →", collections.Counter(tuple(x) for x in out["ins"]))
         print("배달 메모 →", collections.Counter(out["deliv"]))
+        print("쿠팡이츠 메모 → 반복 브랜드:", collections.Counter(out["cafe"]))
         print("에러:", errs)
         await b.close()
 

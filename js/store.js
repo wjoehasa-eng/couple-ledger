@@ -130,7 +130,7 @@ export async function mergeRows(rows) {
       const old = cands.find((t) => t.type !== '수입' && t.key && !fixKeys.has(t.key));
       if (!old) continue;
       fixKeys.add(old.key);
-      fixes.push({ key: old.key, row: { ...old, type: '수입' } });
+      fixes.push({ key: old.key, row: { ...old, type: '수입', base: b } });
       counts.set(b, (counts.get(b) || 0) + 1);   // 이제 있는 것으로 친다
     }
     const have = counts.get(b) || 0;

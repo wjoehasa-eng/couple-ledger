@@ -67,18 +67,34 @@ export function closedBounds(rows, today = new Date()) {
 }
 
 /**
+ * 월평균 계산에 쓸 마감 구간과 개월 수.
+ * 기간에 진행 중인 당월이 섞여 있고 마감된 달이 1개 이상 있으면 당월을 뺀 행·개월 수로 낸다.
+ * (당월만 단독으로 골랐거나 말일이면 그대로 당월 기준)
+ */
+export function avgScope(rows, today = new Date()) {
+  const list = rows || [];
+  const months = [...new Set(list.map((r) => r.date.slice(0, 7)))].sort();
+  if (!months.length) return { rows: [], months: 0, partial: false };
+  const cur = openMonth(today);
+  const partial = months.length > 1 && months[months.length - 1] === cur && !isMonthEnd(today);
+  if (!partial) return { rows: list, months: months.length, partial: false };
+  return {
+    rows: list.filter((r) => r.date.slice(0, 7) !== cur),
+    months: months.length - 1,
+    partial: true,
+  };
+}
+
+/**
  * 범위의 월평균 — 마지막 달이 진행 중인 당월이면 그 달을 빼고 마감된 달로만 낸다.
  * 달이 하나뿐이거나(1개월·기간 지정으로 당월만 고른 경우) 말일이면 그대로 그 달로 센다.
  */
 export function monthlyAverage(rows) {
-  const months = [...new Set((rows || []).map((r) => r.date.slice(0, 7)))].sort();
-  if (!months.length) return { total: 0, months: 0, avg: 0, partial: false };
-  const partial = months.length > 1 && months[months.length - 1] === openMonth() && !isMonthEnd();
-  const use = partial ? months.slice(0, -1) : months;
-  const set = new Set(use);
+  const scope = avgScope(rows);
+  if (!scope.months) return { total: 0, months: 0, avg: 0, partial: false };
   let total = 0;
-  for (const r of expensesOnly(rows)) if (set.has(r.date.slice(0, 7))) total += r.amount;
-  return { total, months: use.length, avg: use.length ? total / use.length : 0, partial };
+  for (const r of expensesOnly(scope.rows)) total += r.amount;
+  return { total, months: scope.months, avg: total / scope.months, partial: scope.partial };
 }
 
 /** 기간 지정의 기본값 — 마지막 달에서 최근 6개월 */
@@ -231,14 +247,19 @@ function memoLabel(variants, count) {
 export function categoryStats(rows, months, opts = {}) {
   const grouped = opts.mode === 'clean';
   const src = expensesOnly(rows);       /* 수입 행은 카테고리 순위·비중에서 뺀다 */
+  const scope = avgScope(rows);
+  const curMonth = openMonth();
+  const avgDiv = scope.months || months || 1;
   const map = new Map();
   for (const r of src) {
     const key = grouped ? householdGroup(r) : r.category;
     if (!map.has(key)) {
-      map.set(key, { name: key, total: 0, count: 0, memos: new Map(), monthly: new Map() });
+      map.set(key, { name: key, total: 0, closedTotal: 0, count: 0, memos: new Map(), monthly: new Map() });
     }
     const g = map.get(key);
     g.total += r.amount;
+    const m = r.date.slice(0, 7);
+    if (!scope.partial || m !== curMonth) g.closedTotal += r.amount;
     g.count += 1;
     const mk = normMemo(r.memo) || String(r.memo || '');
     let cur = g.memos.get(mk);
@@ -246,7 +267,6 @@ export function categoryStats(rows, months, opts = {}) {
     cur.total += r.amount;
     cur.count += 1;
     cur.variants.set(r.memo, (cur.variants.get(r.memo) || 0) + 1);
-    const m = r.date.slice(0, 7);
     g.monthly.set(m, (g.monthly.get(m) || 0) + r.amount);
   }
   const total = src.reduce((s, r) => s + r.amount, 0) || 1;
@@ -265,7 +285,7 @@ export function categoryStats(rows, months, opts = {}) {
       total: g.total,
       count: g.count,
       share: g.total / total,
-      monthlyAvg: months ? g.total / months : 0,
+      monthlyAvg: g.closedTotal / avgDiv,
       memos,
       trend,
       trendFrom: span[0] || null,
@@ -304,9 +324,9 @@ const CAT_LIFE = new Set(['패션', '미용', '선물', '회사']);
 const CAT_DINING = new Set(['식비', '카페', '술', '데이트']);
 const CAT_GROCERY = new Set(['생필품', '편의점']);
 
-const RE_INSURANCE_SUB = /현대해상|미래에셋|삼성화재|DB손해|KB손해|메리츠|보험|노조비|제미나이|넷플릭스|유튜브|구독|밀리의서재/i;
-const RE_HOUSING = /관리비|지방세|전기|수도|가스/;
-const RE_GROCERY = /마트|쿠팡|이마트|트레이더스|한살림|오아시스|새서울|다이소|생수|기저귀|물티슈|세제|반찬|장보기/;
+const RE_INSURANCE_SUB = /현대해상|미래에셋|삼성화재|DB손해|KB손해|메리츠|보험|노조비|제미나이|넷플릭스|유튜브|구독|밀리의서재|스트리밍/i;
+const RE_HOUSING = /관리비|지방세|전기(세|료|요금)|수도(세|료|요금)|도시가스|가스(비|료|요금)/;
+const RE_GROCERY = /마트|쿠팡(?!\s*이츠)|이마트|트레이더스|한살림|오아시스|새서울|다이소|생수|기저귀|물티슈|세제|반찬|장보기/;
 const RE_FOOD_OUT = /배민|쿠팡이츠|요기요|김밥|국밥|치킨|피자|식당|분식|백반|국수|칼국수|돈까스|돈가스|버거|떡볶이|순대|족발|보쌈|찜닭|초밥|스시|맥도날드|서브웨이|스타벅스|투썸|메가커피|컴포즈|이디야|빽다방|폴바셋|설빙|베스킨|배스킨/;
 const RE_KID = /수영|축구|태권도|학원|유치원|어린이집|특활|특별활동|교재|학습지|레슨/;
 const RE_HEALTH = /병원|의원|치과|소아과|안과|내과|약국|진료|영양제|처방|한약|약값|스케일링|혈액검사/;
@@ -347,8 +367,8 @@ export function householdGroup(r) {
   // 4. 기타 카테고리는 메모로 판단
   if (RE_APPLIANCE_EVENT.test(memo)) return '가전·경조사·기타';
   if (RE_HEALTH.test(memo) || (memo.includes('약') && !/계약|예약|약속/.test(memo))) return '의료·건강';
-  if (RE_GROCERY.test(memo)) return '장보기·생필품';
   if (RE_FOOD_OUT.test(memo)) return '외식·배달·카페';
+  if (RE_GROCERY.test(memo)) return '장보기·생필품';
   if (RE_KID.test(memo)) return '아이 교육·돌봄';
   if (RE_CAR.test(memo)) return '교통·차량';
   return '가전·경조사·기타';
@@ -387,10 +407,14 @@ export function variableOnly(rows, threshold = 400000) {
   return expensesOnly(rows).filter((r) => spendingLayer(r, threshold) === 'variable');
 }
 
-/** 연도별 월평균 비교 — 가장 최근 두 해 */
+/** 연도별 월평균 비교 — 가장 최근 두 해 (진행 중인 당월은 제외) */
 export function yoyStats(rows) {
+  const rawBounds = dataBounds(rows);
+  const closed = closedBounds(rows);
+  const partial = !!(closed.max && rawBounds.max && closed.max < rawBounds.max);
+  const targetRows = closed.min && closed.max ? filterRange(rows, closed.min, closed.max) : rows;
   const byYear = new Map();
-  for (const r of expensesOnly(rows)) {
+  for (const r of expensesOnly(targetRows)) {
     const y = r.date.slice(0, 4);
     if (!byYear.has(y)) byYear.set(y, { year: y, months: new Set(), cats: new Map(), total: 0 });
     const g = byYear.get(y);
@@ -432,6 +456,7 @@ export function yoyStats(rows) {
     falling: cats.filter((c) => c.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 2),
     prevTotalAvg: prev.total / prev.months.size,
     nowTotalAvg: now.total / now.months.size,
+    partial,
   };
 }
 
@@ -510,7 +535,8 @@ const BRAND_RULES = [
   { label: '새서울마트', test: (s) => /새서울/.test(s) },
   { label: '오아시스', test: (s) => /오아시스/.test(s) },
   { label: '이마트', test: (s) => /이마트|트레이더스/.test(s) },
-  { label: '쿠팡', test: (s) => /쿠팡/.test(s) },
+  { label: '쿠팡이츠', test: (s) => /쿠팡\s*이츠/.test(s) },
+  { label: '쿠팡', test: (s) => /쿠팡(?!\s*이츠)/.test(s) },
   { label: '한살림', test: (s) => /한살림/.test(s) },
   {
     label: '병원·약국',
@@ -520,7 +546,7 @@ const BRAND_RULES = [
   { label: '주유', test: (s) => /주유/.test(s) },
   { label: '주차', test: (s) => /주차/.test(s) },
   { label: '관리비', test: (s) => /관리비/.test(s) },
-  { label: '미용·이발', test: (s) => /머리|미용실|이발|커트|펌|헤어/.test(s) },
+  { label: '미용·이발', test: (s) => /미용실|이발|헤어|커트|파마|염색|머리\s*(자르|커트|깎|염색|파마|손질)|앞머리/.test(s) },
   { label: '통신·요금', test: (s) => /핸드폰|휴대폰|통신비|요금제|인터넷\s*요금/.test(s) },
 ];
 
@@ -720,7 +746,19 @@ export const BENCHMARK = BENCHMARKS.all4;
 
 /** 소비지표 비교에서 빼는 카테고리·메모 — 보험료는 생활비에 섞지 않고 따로 더한다 */
 export const BENCH_EXCLUDED_CATS = ['보험'];
-const RE_INSURANCE_ROW = /보험/;
+const RE_INSURANCE_ROW = /현대해상|미래에셋|삼성화재|DB손해|KB손해|메리츠|보험/i;
+const PRESCHOOL_GROUP_TO_DIV = {
+  '외식·배달·카페': 'food',
+  '장보기·생필품': 'grocery',
+  '아이 교육·돌봄': 'edu',
+  '교통·차량': 'trans',
+  '주거·관리비': 'housing',
+  '의료·건강': 'health',
+  '고정·보험·통신': 'comm',
+  '의류·미용·생활': 'other',
+  '여행·여가': 'other',
+  '가전·경조사·기타': 'other',
+};
 
 /** 이 건이 보험료인가 — 카테고리가 '보험'이거나, 건강 등에 적힌 보험사·보험료 메모 */
 export function isBenchExcluded(r) {
@@ -764,10 +802,17 @@ export function benchmarkCompare(rows, months = 12, benchKey = 'all4', custom = 
   const other = divisions.find((d) => !d.cats) || null;
   let excludedSum = 0;
   let measuredSum = 0;
+  const divById = new Map(divisions.map((d) => [d.id, d]));
   for (const r of range) {
     if (isBenchExcluded(r)) { excludedSum += r.amount; continue; }
     measuredSum += r.amount;
-    const d = divisions.find((x) => x.cats && x.cats.includes(r.category)) || other;
+    let d;
+    if (benchKey === 'preschool') {
+      const divId = PRESCHOOL_GROUP_TO_DIV[householdGroup(r)] || 'other';
+      d = divById.get(divId) || other;
+    } else {
+      d = divisions.find((x) => x.cats && x.cats.includes(r.category)) || other;
+    }
     if (d) totals.set(d.id, totals.get(d.id) + r.amount);
   }
 

@@ -1,7 +1,7 @@
 /* 패턴 — 카테고리 순위, 연도별 변화, 편의 비용, 요일·월중, 반복 지출 */
 import {
   dataBounds, periodRange, filterRange, summarize, categoryStats, yoyStats, weekdayStats, monthPartStats,
-  recurringStats, groupSum, expensesOnly, householdGroup, variableOnly,
+  recurringStats, groupSum, expensesOnly, householdGroup, variableOnly, avgScope,
 } from './analytics.js';
 import { KRW, won, man, pct, esc, monthLabel, monthLabelKo, colorAt, addMonths } from './util.js';
 import { periodBar } from './periodbar.js';
@@ -40,7 +40,8 @@ export function patternView(app) {
   const { from, to } = periodRange(app.period, bounds, app.custom);
   const range = filterRange(rows, from, to);
   const s = summarize(range);
-  const months = s.avgMonths || 1;
+  const av = avgScope(range);
+  const months = av.months || 1;
   const catMode = app.catMode === 'clean' ? 'clean' : 'raw';
   const allCats = categoryStats(range, months, { mode: catMode, from, to });
   const cats = app.catAll ? allCats : allCats.slice(0, 10);
@@ -52,12 +53,17 @@ export function patternView(app) {
   const wd = weekdayStats(habitRows);
   const mp = monthPartStats(habitRows);
 
-  /* 편의 비용(시간 구매비) — 장보기 대신 사 먹는 비중 */
+  /* 편의 비용(시간 구매비) — 장보기 대신 사 먹는 비중 (월평균은 마감 달 기준) */
   const groups = groupSum(expensesOnly(range), householdGroup);
   const gTotal = (name) => (groups.find((g) => g.name === name) || { total: 0 }).total;
+  const groupsAvg = groupSum(expensesOnly(av.rows), householdGroup);
+  const gAvgTotal = (name) => (groupsAvg.find((g) => g.name === name) || { total: 0 }).total;
   const dining = gTotal('외식·배달·카페');
   const grocery = gTotal('장보기·생필품');
+  const diningAvg = gAvgTotal('외식·배달·카페') / months;
+  const groceryAvg = gAvgTotal('장보기·생필품') / months;
   const convBase = dining + grocery;
+  const convAvgBase = diningAvg + groceryAvg;
   const convShare = convBase ? dining / convBase : 0;
   const fixedShare = 1 - convShare;
 
@@ -120,12 +126,12 @@ export function patternView(app) {
   <div class="card">
     <div class="card__head">
       <h2 class="card__title">편의 비용 <span class="card__title-sub">시간 구매비</span></h2>
-      <span class="tiny muted">월 ${convBase ? man(convBase / months) : '–'}</span>
+      <span class="tiny muted">월 ${convBase ? man(convAvgBase) : '–'}</span>
     </div>
     <div class="result conv">
       <div class="result__label">외식·배달·카페 비중</div>
       <div class="result__big">${convBase ? pct(convShare, 0) : '–'}</div>
-      <div class="result__sub">${convInsight(dining, grocery, months)}</div>
+      <div class="result__sub">${convInsight(dining, grocery, diningAvg, groceryAvg)}</div>
     </div>
     <div class="stackbar conv__bar">
       <span class="stackbar__seg" style="width:${(fixedShare * 100).toFixed(1)}%;background:#00C2A8"></span>
@@ -135,12 +141,12 @@ export function patternView(app) {
       <div>
         <span class="k"><i class="dot" style="background:#00C2A8"></i>장보기·생필품</span>
         <b>${man(grocery)}</b>
-        <div class="s">월 ${man(grocery / months)}</div>
+        <div class="s">월 ${man(groceryAvg)}</div>
       </div>
       <div>
         <span class="k"><i class="dot" style="background:#FF8A3D"></i>외식·배달·카페</span>
         <b>${man(dining)}</b>
-        <div class="s">월 ${man(dining / months)}</div>
+        <div class="s">월 ${man(diningAvg)}</div>
       </div>
     </div>
     <p class="card__note">장보기와 외식·배달을 합친 돈 중 외식·배달이 차지하는 비중이에요. 집밥을 사 먹는 쪽으로 바꾼 '시간 구매비'라, 아이 돌보느라 바쁜 달에 이 비율이 올라가요. 피클 정리 기준으로 셉니다.</p>
@@ -173,7 +179,7 @@ export function patternView(app) {
       <span><i class="dot" style="background:#C9D6E4;display:inline-block;margin-right:5px"></i>${yoy.prevYear} 월평균</span>
       <span><i class="dot" style="background:#3182F6;display:inline-block;margin-right:5px"></i>${yoy.nowYear} 월평균</span>
     </div>
-    <p class="card__note">연도별 월평균으로 비교해요. ${yoy.nowYear}년은 ${yoy.nowMonths}개월치라 전체 12개월과 금액이 다를 수 있어요. 전체 지출은 월 ${man(yoy.prevTotalAvg)} → ${man(yoy.nowTotalAvg)}로 바뀌었어요.</p>
+    <p class="card__note">연도별 월평균으로 비교해요.${yoy.partial ? ' 진행 중인 이번 달은 빼고 계산했어요.' : ''} ${yoy.nowYear}년은 ${yoy.nowMonths}개월치라 전체 12개월과 금액이 다를 수 있어요. 전체 지출은 월 ${man(yoy.prevTotalAvg)} → ${man(yoy.nowTotalAvg)}로 바뀌었어요.</p>
   </div>` : ''}
 
   <div class="card">
@@ -284,12 +290,12 @@ function recRow(r, app, catMode, recSort = 'months') {
   </div>`;
 }
 
-function convInsight(dining, grocery, months) {
+function convInsight(dining, grocery, diningAvg, groceryAvg) {
   if (!dining && !grocery) return '이 기간에는 장보기·외식 기록이 없어요.';
   if (dining > grocery) {
-    return `사 먹는 데 월 <b>${man(dining / months)}</b>, 장보는 데 월 <b>${man(grocery / months)}</b>을 썼어요. 장보기보다 외식·배달이 많아요.`;
+    return `사 먹는 데 월 <b>${man(diningAvg)}</b>, 장보는 데 월 <b>${man(groceryAvg)}</b>을 썼어요. 장보기보다 외식·배달이 많아요.`;
   }
-  return `사 먹는 데 월 <b>${man(dining / months)}</b>, 장보는 데 월 <b>${man(grocery / months)}</b>을 썼어요. 장보기 중심으로 쓰고 있어요.`;
+  return `사 먹는 데 월 <b>${man(diningAvg)}</b>, 장보는 데 월 <b>${man(groceryAvg)}</b>을 썼어요. 장보기 중심으로 쓰고 있어요.`;
 }
 
 function partInsight(mp) {

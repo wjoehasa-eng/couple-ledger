@@ -108,16 +108,34 @@ function txRow(r) {
   </div>`;
 }
 
+export function hasListFilter(f) {
+  return !!(f.q || f.month || f.subject || f.writer || f.category || f.group || (f.period && f.period !== 'ALL'));
+}
+
+export function writerCardBody(app) {
+  const shownRows = filterRows(app);
+  const writerStats = groupSum(expensesOnly(shownRows), (r) => r.writer);
+  const writerTotal = writerStats.reduce((s, g) => s + g.total, 0);
+  if (!writerStats.length) return '<p class="tiny muted">이 조건에는 입력자가 적힌 지출이 없어요.</p>';
+  return `<div class="legend">
+      ${writerStats.map((g, i) => `
+        <div class="legend__row">
+          <div class="tx__icon" style="background:${colorAt(i + 3)}1F;color:${colorAt(i + 3)}">${esc((g.name || '?').slice(0, 1))}</div>
+          <div style="flex:1;min-width:0">
+            <div class="legend__name">${esc(g.name || '미지정')}</div>
+            <div class="cat__bar" style="margin:7px 0 0"><span style="width:${(writerTotal ? (g.total / writerTotal) * 100 : 0).toFixed(1)}%;background:${colorAt(i + 3)}"></span></div>
+          </div>
+          <div class="legend__amt"><b>${won(g.total)}</b><span>${pct(writerTotal ? g.total / writerTotal : 0, 1)}</span></div>
+        </div>`).join('')}
+    </div>`;
+}
+
 export function listView(app) {
   const months = [...new Set(app.rows.map((r) => r.date.slice(0, 7)))].sort().reverse();
   const cats = [...new Set(app.rows.map((r) => r.category))].sort((a, b) => a.localeCompare(b, 'ko'));
   const subjects = [...new Set(app.rows.map((r) => r.subject).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const writers = [...new Set(app.rows.map((r) => r.writer).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ko'));
   const f = app.list;
-  /* 입력자별 비중 — 지금 보고 있는 조건의 지출만 센다 */
-  const shownRows = filterRows(app);
-  const writerStats = groupSum(expensesOnly(shownRows), (r) => r.writer);
-  const writerTotal = writerStats.reduce((s, g) => s + g.total, 0);
   const period = f.month ? '' : (f.period || '');
   const span = listPeriodRange(app);
   const bounds = dataBounds(app.rows);
@@ -147,7 +165,7 @@ export function listView(app) {
     <div class="chiprow">
       <button type="button" class="chip ${f.sort === 'date' ? 'is-on' : 'chip--ghost'}" data-sort="date">최신순</button>
       <button type="button" class="chip ${f.sort === 'amount' ? 'is-on' : 'chip--ghost'}" data-sort="amount">금액 큰 순</button>
-      ${(f.q || f.month || f.subject || f.writer || f.category || f.group || (f.period && f.period !== 'ALL')) ? '<button type="button" class="chip chip--ghost" data-act="filter-reset">필터 초기화</button>' : ''}
+      <button type="button" class="chip chip--ghost" id="btnFilterReset" data-act="filter-reset"${hasListFilter(f) ? '' : ' hidden'}>필터 초기화</button>
     </div>
   </div>
 
@@ -158,17 +176,7 @@ export function listView(app) {
       <h2 class="card__title">입력자별 비중</h2>
       <span class="tiny muted">누가 기록했나</span>
     </div>
-    ${writerStats.length ? `<div class="legend">
-      ${writerStats.map((g, i) => `
-        <div class="legend__row">
-          <div class="tx__icon" style="background:${colorAt(i + 3)}1F;color:${colorAt(i + 3)}">${esc((g.name || '?').slice(0, 1))}</div>
-          <div style="flex:1;min-width:0">
-            <div class="legend__name">${esc(g.name || '미지정')}</div>
-            <div class="cat__bar" style="margin:7px 0 0"><span style="width:${(writerTotal ? (g.total / writerTotal) * 100 : 0).toFixed(1)}%;background:${colorAt(i + 3)}"></span></div>
-          </div>
-          <div class="legend__amt"><b>${won(g.total)}</b><span>${pct(writerTotal ? g.total / writerTotal : 0, 1)}</span></div>
-        </div>`).join('')}
-    </div>` : '<p class="tiny muted">이 조건에는 입력자가 적힌 지출이 없어요.</p>'}
+    <div id="writerCardBody">${writerCardBody(app)}</div>
     <p class="card__note">위에서 고른 조건(검색·기간·필터)에 맞는 지출만 세요.</p>
   </div>
 

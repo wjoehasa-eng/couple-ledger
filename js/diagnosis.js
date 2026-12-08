@@ -68,7 +68,7 @@ export function diagnosisView(app) {
         </div>`).join('')}
     </div>
 
-    <p class="card__note">${esc(bench.note)} 이 가계부는 부부가 함께 쓰는 생활비만 담고 있어 개인 용돈·대출 이자는 따로 더해 비교해야 해요.${cmp.excludedMonthly ? ` 보험료 월 ${man(cmp.excludedMonthly)}은 어느 항목에도 섞지 않고 비교에서 뺐어요.` : ''} 항목은 카테고리 이름을 기준으로 비슷한 항목끼리 묶었어요.</p>
+    <p class="card__note">${esc(bench.note)} 이 가계부는 부부가 함께 쓰는 생활비만 담고 있어 개인 용돈·대출 이자는 따로 더해 비교해야 해요.${cmp.excludedMonthly ? ` 보험료 월 ${man(cmp.excludedMonthly)}은 어느 항목에도 섞지 않고 비교에서 뺐어요.` : ''} ${benchKey === 'preschool' ? '항목은 피클 정리(장보기·구독 보정 포함) 기준으로 묶었어요.' : '항목은 카테고리 이름을 기준으로 비슷한 항목끼리 묶었어요.'}</p>
   </div>
 
   ${balanceCard(app, mb)}

@@ -5,7 +5,7 @@ import { buildDemoRows } from './demo.js';
 import { homeView } from './home.js';
 import { patternView, sortRecurring } from './pattern.js';
 import { diagnosisView } from './diagnosis.js';
-import { listView, listBody, filterRows } from './list.js';
+import { listView, listBody, filterRows, writerCardBody, hasListFilter } from './list.js';
 import { getSyncUrl, captureFromLocation, buildSyncLink, pullSync, pushSync, clearSyncUrl } from './sync.js';
 import { getSecretSheetUrl, setSecretSheetUrl, clearSecretSheetUrl, captureSecretSheetFromLocation, buildSecretSheetLink, normalizeSecretSheetUrl, pullSecretSheet, pushSecretSheet, mergeSecretRows } from './secret-sheet.js';
 import { dataBounds, normalizeCustomRange, monthlyBalance, isMonth, recurringStats, periodRange, filterRange, layerStats, benchmarkCompare } from './analytics.js';
@@ -152,13 +152,11 @@ function defaultListState() {
 const app = {
   rows: [],
   baseRows: [],
-  secretRows: [],
-  secretActive: false,
   meta: {},
   tab: 'home',
   period: 'ALL',
   threshold: 400000,
-  bench: readChoice(LS_BENCH, 'all4', ['all4', 'preschool']),
+  bench: readChoice(LS_BENCH, 'preschool', ['all4', 'preschool']),
   catMode: readChoice(LS_CAT, 'raw', ['raw', 'clean']),
   varOnly: readChoice(LS_VARONLY, 'on', ['on', 'off']) !== 'off',
   benchCustom: readBenchCustom(),
@@ -1146,9 +1144,9 @@ document.addEventListener('input', (e) => {
   if (t.matches('[data-act="threshold"]')) {
     app.threshold = Number(t.value);
     const panelValue = document.querySelector('.thr-panel__value b');
-    if (panelValue) panelValue.textContent = won(app.threshold);
+    if (panelValue) panelValue.textContent = `${won(app.threshold)} 이상`;
     const chip = document.querySelector('[data-act="thr-toggle"]');
-    if (chip) chip.textContent = `큰 지출 ${man(app.threshold)}↑`;
+    if (chip) chip.textContent = `특별비 기준 ${man(app.threshold)}↑`;
     return;
   }
   if (t.matches('[data-search]')) {
@@ -1156,6 +1154,10 @@ document.addEventListener('input', (e) => {
     app.list.limit = 100;
     const body = $('#listBody');
     if (body) body.innerHTML = listBody(app);
+    const writerEl = $('#writerCardBody');
+    if (writerEl) writerEl.innerHTML = writerCardBody(app);
+    const resetBtn = $('#btnFilterReset');
+    if (resetBtn) resetBtn.hidden = !hasListFilter(app.list);
     return;
   }
   if (t.matches('[data-range]')) {
@@ -1169,11 +1171,12 @@ document.addEventListener('input', (e) => {
   if (t.matches('[data-mi-income]')) {
     const raw = String(t.value == null ? '' : t.value).trim();
     const month = incomeMonthNow();
-    if (!raw) { setIncome(month, null); renderDebounced(); return; }
+    if (!raw) { setIncome(month, null); renderDebounced(); pushSyncDebounced(); return; }
     const v = Number(raw.replace(',', '.'));
     if (!isFinite(v) || v < 0) return;
     setIncome(month, Math.round(v * 100) / 100);
     renderDebounced();
+    pushSyncDebounced();
     return;
   }
   if (t.matches('[data-benchstd]')) {
@@ -1221,6 +1224,7 @@ document.addEventListener('change', (e) => {
 });
 
 const renderDebounced = debounce(() => render(), 350);
+const pushSyncDebounced = debounce(() => pushToSync(), 1200);
 
 $('#csvInput').addEventListener('change', (e) => {
   const files = e.target.files;

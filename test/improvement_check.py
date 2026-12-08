@@ -1,4 +1,4 @@
-"""우리집 가계부 전면 개선(작업 1~4) 검증 — 로컬 서버 + Playwright/Chromium.
+"""우리집 가계부 전면 개선(작업 1~4) + v1.5.0 개선 검증 — 로컬 서버 + Playwright/Chromium.
     python3 test/improvement_check.py
     스크린샷: /workspace/downloads/couple-ledger/*.png
 
@@ -9,6 +9,9 @@
            카페·커피 통합(펼치면 브랜드별) / 반복 지출이 고른 기간을 따름(1개월이면 최근 6개월)
    [작업3] 내 목표 기준 350만 원 8개 항목
    [작업4] 홈 페이스·3층 구성·아이 지출 합계·입력자 이동 / 패턴 편의 비용·변동비만 보기·드릴다운
+   [v1.5.0] 월평균이 마감 달 기준으로 통일(3층·주체별·카테고리·편의 비용·연도별) /
+           이번 달 페이스를 경상 지출로 재계산(보험·비정기 제외) / 기본 내 목표 기준과 생활 그룹 매핑 /
+           쿠팡이츠·전기·수도 분류 / 내역 검색 시 입력자별 비중 즉시 갱신 / 예전 '지출' 입금 행 바로잡기
    그 밖에 콘솔 에러·경고·요청 실패 0건, 모바일(390×844)·데스크톱(1280×800) 레이아웃.
 """
 import asyncio, threading, functools, re, json, sys, tempfile, os
@@ -102,10 +105,47 @@ async def main():
 
         print("\n== [작업4-1] 홈 ==")
         view = await page.inner_text("#view")
-        check("홈: 이번 달 지출 페이스 카드", await page.locator(".pace").count() == 1)
+        check("홈: 이번 달 경상 지출 페이스 카드", await page.locator(".pace").count() == 1)
+        pace_head = await page.inner_text(".pace__head")
+        check("페이스 카드가 '경상 지출' 기준(v1.5.0)", "경상 지출 페이스" in pace_head, pace_head.replace("\n", " "))
         pace_txt = await page.inner_text(".pace__text")
-        check("페이스 문장 형식(이달 N% 지났는데 목표의 M%…예상 월말 지출)", bool(re.search(r"이달 \d+% 지났는데 목표의 \d+%를 썼어요", pace_txt)), pace_txt)
-        check("페이스에 예상 월말 지출 표시", "예상 월말 지출" in pace_txt)
+        check("페이스 문장 형식(이달 N% 지났고 경상 생활비 … 예상 월말 …)",
+              bool(re.search(r"이달 \d+% 지났고 경상 생활비 .+을 썼어요\. 예상 월말", pace_txt)), pace_txt)
+        check("페이스에 예상 월말 금액 표시", "예상 월말" in pace_txt)
+        check("페이스 눈금에 '경상 목표 소진'", "경상 목표 소진" in await page.inner_text(".pace__scale"))
+        pace = await page.evaluate("""async () => {
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
+          const st = window.__ledger.state;
+          const cur = A.openMonth();
+          let fixed = 0, variable = 0, excluded = 0;
+          for (const r of A.expensesOnly(st.rows)) {
+            if (r.date.slice(0, 7) !== cur) continue;
+            if (A.isBenchExcluded(r)) { excluded += r.amount; continue; }
+            const L = A.spendingLayer(r, 400000);
+            if (L === 'irregular') { excluded += r.amount; continue; }
+            if (L === 'fixed') fixed += r.amount; else variable += r.amount;
+          }
+          return { fixed, variable, excluded, regular: fixed + variable };
+        }""")
+        check("페이스 '경상 생활비'에 보험·비정기 제외", ("보험·비정기" in pace_txt) == (pace["excluded"] > 0), pace)
+        pace_amount = await page.evaluate("""async () => {
+          const U = await import(new URL('js/util.js', document.baseURI).href);
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
+          const st = window.__ledger.state;
+          const cur = A.openMonth();
+          let regular = 0;
+          for (const r of A.expensesOnly(st.rows)) {
+            if (r.date.slice(0, 7) !== cur) continue;
+            if (A.isBenchExcluded(r)) continue;
+            const L = A.spendingLayer(r, 400000);
+            if (L === 'irregular') continue;
+            regular += r.amount;
+          }
+          const t = U.man(regular);
+          const exp = t.endsWith('원') ? t : t + ' 원';
+          return { regular, expected: exp, has: document.querySelector('.pace__text').innerText.includes(exp) };
+        }""")
+        check("페이스 경상 생활비 금액 = 고정비 + 변동비(보험·비정기 제외)", pace_amount["has"], pace_amount)
         fill_w = await page.get_attribute(".pace__fill", "style")
         mark_l = await page.get_attribute(".pace__mark", "style")
         check("페이스 진행 바(채움)와 날짜 기준선 표시", "width" in (fill_w or "") and "left" in (mark_l or ""), (fill_w, mark_l))
@@ -121,6 +161,8 @@ async def main():
         hero_total = won_of(await page.inner_text(".hero__amount"))
         check("3층 합계가 히어로 총지출과 일치", hero_total == lay["total"], (hero_total, lay["total"]))
         check("비정기 큰 지출(타이어)이 변동비로 새지 않음", lay["irregular"] > 0 and lay["irregularCount"] > 0)
+        thr = await page.inner_text('[data-act="thr-toggle"]')
+        check("기준 금액 칩 이름이 '특별비 기준'", "특별비 기준" in thr, thr)
 
         kid = await page.inner_text(".kid-badge")
         check("아이 지출 합계 배지", "아이 지출 합계" in kid and "아들 + 아기" in kid and "원" in kid, kid.replace("\n", " "))
@@ -181,6 +223,21 @@ async def main():
         print("\n== [작업4-1] 입력자별 비중 이동 / [작업2-1] 생활 그룹 ==")
         view_list = await page.inner_text("#view")
         check("내역 탭에 입력자별 비중 카드", "입력자별 비중" in view_list)
+        # 검색어를 넣으면 전체 다시 그리지 않고 입력자별 비중·필터 초기화만 바로 갱신된다(v1.5.0)
+        writers_before = await page.inner_text("#writerCardBody")
+        await page.locator("[data-search]").fill("이마트")
+        await page.wait_for_timeout(500)
+        writers_after = await page.inner_text("#writerCardBody")
+        check("검색어를 넣으면 입력자별 비중도 바로 갱신", writers_before != writers_after, (writers_before[:30].replace("\n", " "), writers_after[:30].replace("\n", " ")))
+        check("검색어가 있으면 필터 초기화 버튼이 보임", await page.locator("#btnFilterReset").is_visible())
+        await page.locator("[data-search]").fill("")
+        await page.wait_for_timeout(400)
+        writers_clear = await page.inner_text("#writerCardBody")
+        check("검색어를 지우면 입력자별 비중도 원래대로", writers_clear == writers_before, writers_clear[:30].replace("\n", " "))
+        # 필터가 하나도 없으면 초기화 버튼은 숨는다
+        await page.locator("#btnFilterReset").click()
+        await page.wait_for_timeout(400)
+        check("필터를 모두 지우면 초기화 버튼이 숨음", await page.locator("#btnFilterReset").is_hidden())
         await shot(page, '.card:has-text("입력자별 비중")', f"{OUT}/mobile-list-writers.png")
         y_writer = (await page.locator("h2:has-text('입력자별 비중')").bounding_box())["y"]
         y_data = (await page.locator("h2:has-text('데이터 관리')").bounding_box())["y"]
@@ -206,6 +263,38 @@ async def main():
         }""")
         exp = round(calc["dining"] / (calc["dining"] + calc["grocery"]) * 100)
         check("편의 비용 % = 외식/(장보기+외식)", conv_pct is not None and abs(conv_pct - exp) <= 1, (conv_pct, exp))
+
+        # 카테고리 월평균·연도별 비교도 마감 달 기준(v1.5.0)
+        mavg = await page.evaluate("""async () => {
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
+          const st = window.__ledger.state;
+          const b = A.dataBounds(st.rows);
+          const { from, to } = A.periodRange(st.period, b, st.custom);
+          const rows = A.filterRange(st.rows, from, to);
+          const av = A.avgScope(rows);
+          const cats = A.categoryStats(rows, av.months || 1, { mode: 'clean', from, to });
+          const cur = A.openMonth();
+          const c0 = cats[0];
+          const expAvg = rows.filter(r => r.type !== '수입' && A.householdGroup(r) === c0.name && r.date.slice(0, 7) !== cur)
+            .reduce((s, r) => s + r.amount, 0) / av.months;
+          const yoy = A.yoyStats(rows);
+          return { name: c0.name, got: c0.monthlyAvg, exp: expAvg, avgMonths: av.months, partial: av.partial, yoyPartial: yoy ? yoy.partial : null };
+        }""")
+        check("카테고리 월평균이 마감 달 기준", mavg["partial"] is True and abs(mavg["got"] - mavg["exp"]) <= 1, mavg)
+        # 연도별 비교 — 진행 중인 당월을 빼는지(합성 2개년 자료로 확인; 샘플은 1년치)
+        yoy = await page.evaluate("""async () => {
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
+          const U = await import(new URL('js/util.js', document.baseURI).href);
+          const cur = A.openMonth();
+          const py = String(Number(cur.slice(0, 4)) - 1);
+          const mk = (d, amt) => ({ date: d, type: '지출', category: '식비', memo: '김밥', amount: amt, subject: '우리', writer: '나' });
+          const rows = [mk(py + '-03-10', 500000), mk(py + '-04-10', 500000),
+                        mk(U.addMonths(cur, -1) + '-10', 800000), mk(cur + '-01', 300000)];
+          const y = A.yoyStats(rows);
+          return y ? { prev: y.prevYear, now: y.nowYear, prevMonths: y.prevMonths, nowMonths: y.nowMonths, partial: y.partial } : null;
+        }""")
+        check("연도별 비교가 진행 중인 당월을 뺨(2개년 합성 자료)",
+              bool(yoy) and yoy["partial"] is True and yoy["nowMonths"] == 1, yoy)
 
         tog = page.locator('[data-act="varonly-toggle"]')
         check("변동비만 보기 토글 기본 ON", await tog.get_attribute("aria-pressed") == "true")
@@ -248,6 +337,11 @@ async def main():
             gemini: g('기타', '제미나이 구독'),
             event: g('기타', '경조사 축의금'),
             airstar: g('생필품', '오아시스 장보기'),
+            coupangEats: g('식비', '쿠팡이츠 치킨'),
+            electric: g('기타', '한전 전기요금'),
+            water: g('기타', '수도요금'),
+            ev: g('기타', '전기차 충전'),
+            branches: [A.brandRoot('쿠팡이츠 배달'), A.brandRoot('쿠팡 장보기'), A.brandRoot('머리 자르기'), A.brandRoot('넷플릭스')],
           };
         }""")
         check("생필품 삼겹살 → 장보기", cls["samgyeop"] == "장보기·생필품", cls["samgyeop"])
@@ -258,6 +352,11 @@ async def main():
         check("기타 제미나이 구독 → 고정·보험·통신", cls["gemini"] == "고정·보험·통신", cls["gemini"])
         check("기타 경조사 → 가전·경조사·기타", cls["event"] == "가전·경조사·기타", cls["event"])
         check("오아시스 장보기 → 장보기·생필품", cls["airstar"] == "장보기·생필품", cls["airstar"])
+        check("쿠팡이츠 → 외식·배달·카페", cls["coupangEats"] == "외식·배달·카페", cls["coupangEats"])
+        check("전기요금·수도요금 → 주거·관리비", cls["electric"] == "주거·관리비" and cls["water"] == "주거·관리비", (cls["electric"], cls["water"]))
+        check("전기차 충전은 주거·관리비로 새지 않음", cls["ev"] != "주거·관리비", cls["ev"])
+        check("반복 지출 브랜드: 쿠팡이츠/쿠팡이 따로, 미용·이발 규칙 유지",
+              cls["branches"] == ["쿠팡이츠", "쿠팡", "미용·이발", None], cls["branches"])
 
         # 카페·커피 통합
         await page.click('[data-act="rec-more"]')
@@ -311,6 +410,9 @@ async def main():
 
         print("\n== [작업3·1] 진단 ==")
         await tab(page, "diagnosis")
+        dflt = await page.evaluate("window.__ledger.state.bench")
+        check("기본 소비지표가 '내 목표 기준'(v1.5.0)", dflt == "preschool", dflt)
+        check("진단 화면이 처음부터 '내 목표 기준'을 보여 줌", await page.locator('[data-bench="preschool"].is-active').count() == 1)
         await page.click('[data-bench="preschool"]')
         await page.wait_for_timeout(350)
         dsub = await page.inner_text(".result__sub")
@@ -339,6 +441,25 @@ async def main():
           return { ours: g.ours, expected };
         }""")
         check("식료품 항목에 생필품+편의점이 반영", abs(gro["ours"] - gro["expected"]) <= 1, gro)
+
+        # 내 목표 기준은 구성된 생활 그룹으로 항목을 매긴다 (v1.5.0)
+        pmap = await page.evaluate("""async () => {
+          const A = await import(new URL('js/analytics.js', document.baseURI).href);
+          const st = window.__ledger.state;
+          const cmp = A.benchmarkCompare(st.rows, 12, 'preschool');
+          const cb = A.closedBounds(st.rows);
+          const { from, to } = A.periodRange('Y1', cb);
+          const rows = A.filterRange(st.rows, from, to).filter(r => r.type !== '수입' && !A.isBenchExcluded(r));
+          const G = {};
+          for (const r of rows) { const g = A.householdGroup(r); G[g] = (G[g] || 0) + r.amount; }
+          const ours = (id) => cmp.rows.find(r => r.id === id).ours;
+          return { food: ours('food'), foodExp: (G['외식·배달·카페'] || 0) / cmp.span,
+                   grocery: ours('grocery'), groceryExp: (G['장보기·생필품'] || 0) / cmp.span,
+                   sumRows: Math.round(cmp.rows.reduce((s, r) => s + r.ours, 0)), total: Math.round(cmp.oursTotal) };
+        }""")
+        check("내 목표 기준 항목이 생활 그룹으로 묶임(외식·배달·카페)", abs(pmap["food"] - pmap["foodExp"]) <= 1, pmap)
+        check("내 목표 기준 장보기 항목도 생활 그룹과 일치", abs(pmap["grocery"] - pmap["groceryExp"]) <= 1, pmap)
+        check("내 목표 기준 항목 합계 = 비교 총액", abs(pmap["sumRows"] - pmap["total"]) <= len(bn["rows"]), (pmap["sumRows"], pmap["total"]))
 
         # 월별 남는 돈 — 소득 입력 후 남는 돈 계산
         await page.locator("[data-mi-income]").fill("500")
@@ -381,6 +502,44 @@ async def main():
         check("남는 돈 = 4,953,000원", left2 == 4953000, left2)
         await page2.screenshot(path=f"{OUT}/mobile-diagnosis-income.png", full_page=True)
         os.unlink(f.name)
+
+        print("\n== [v1.5.0] 예전 '지출'로 저장한 입금 행 바로잡기 ==")
+        ctx3 = await browser.new_context(viewport={"width": 390, "height": 844})
+        page3 = await ctx3.new_page()
+        attach(page3, console)
+        head = "날짜,입금/출금,입력자,주체,카테고리,지불 방식,메모,금액\n"
+        fa = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8")
+        fa.write(head + "2026-11-05,출금,나,우리,기타,계좌,월급,5000000\n"); fa.close()
+        fb = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8")
+        fb.write(head + "2026-11-05,입금,나,우리,기타,계좌,월급,5000000\n"); fb.close()
+        await page3.goto(BASE, wait_until="load")
+        await page3.wait_for_timeout(600)
+        await page3.set_input_files("#csvInput", fa.name)
+        await page3.wait_for_timeout(1200)
+        n1 = await page3.evaluate("window.__ledger.state.rows.length")
+        await page3.set_input_files("#csvInput", fb.name)
+        await page3.wait_for_timeout(1400)
+        fix = await page3.evaluate("({ n: window.__ledger.state.rows.length, types: window.__ledger.state.rows.map(r => r.type), base: window.__ledger.state.rows.map(r => !!r.base) })")
+        check("입금을 다시 올리면 지출 행을 수입으로 바로잡고 중복을 만들지 않음", n1 == 1 and fix["n"] == 1 and fix["types"] == ["수입"], (n1, fix))
+        check("바로잡은 행에 교차 중복 검사용 base 키가 붙음", fix["base"] == [True], fix)
+
+        # 2개년 자료를 올려 연도별 카드가 당월을 빼고 계산한다는 안내를 보여 주는지
+        f3 = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8")
+        f3.write(head + "2025-11-05,출금,나,우리,식비,카드,김밥,300000\n"
+                       "2025-12-05,출금,나,우리,식비,카드,김밥,320000\n"
+                       "2026-11-05,출금,나,우리,식비,카드,김밥,280000\n"
+                       "2026-12-05,출금,나,우리,식비,카드,김밥,260000\n")
+        f3.close()
+        await page3.set_input_files("#csvInput", f3.name)
+        await page3.wait_for_timeout(1600)
+        await page3.click('[data-tab="pattern"]')
+        await page3.wait_for_timeout(600)
+        p3txt = await page3.inner_text("#view")
+        check("연도별 카드가 뜨고 당월을 뺐다고 안내", "연도별" in p3txt and "이번 달은 빼고" in p3txt,
+              p3txt[:120].replace("\n", " "))
+        await page3.screenshot(path=f"{OUT}/mobile-pattern-yoy-2y.png", full_page=True)
+        os.unlink(f3.name)
+        os.unlink(fa.name); os.unlink(fb.name)
 
         print("\n== 그 밖의 흐름 = 기간 지정·줄은 화면 =")
         await page.click('[data-tab="home"]')

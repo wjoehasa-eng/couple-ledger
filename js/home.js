@@ -1,5 +1,5 @@
 /* 홈 — 이번 달 페이스, 3층 생활비 구성, 주체 비중, 월별 추이 */
-import { dataBounds, periodRange, filterRange, summarize, groupSum, monthlySeries, expensesOnly, layerStats, openMonth, benchTotal } from './analytics.js';
+import { dataBounds, periodRange, filterRange, summarize, groupSum, monthlySeries, expensesOnly, layerStats, openMonth, benchTotal, avgScope, spendingLayer, isBenchExcluded, closedBounds } from './analytics.js';
 import { KRW, won, man, pct, esc, colorAt, monthLabel, monthLabelKo, addMonths } from './util.js';
 import { periodBar } from './periodbar.js';
 
@@ -21,12 +21,15 @@ export function homeView(app) {
   const { from, to } = periodRange(app.period, bounds, app.custom);
   const range = filterRange(rows, from, to);
   const s = summarize(range);
-  const months = s.avgMonths || 1;
+  const av = avgScope(range);
+  const months = av.months || 1;
 
   const lay = layerStats(range, app.threshold);
+  const layAvg = layerStats(av.rows, app.threshold);
   const layTotal = lay.total || 1;
 
   const subjects = groupSum(expensesOnly(range), (r) => r.subject);
+  const subAvgMap = new Map(groupSum(expensesOnly(av.rows), (r) => r.subject).map((g) => [g.name, g.total]));
   const kidRows = expensesOnly(range).filter((r) => /아들|아기|첫째|둘째/.test(String(r.subject || '')));
   const kidTotal = kidRows.reduce((a, r) => a + r.amount, 0);
 
@@ -78,7 +81,7 @@ export function homeView(app) {
             <div class="layer-row__name">${L.name}<span>${pct(lay[L.key] / layTotal, 0)}</span></div>
             <div class="layer-row__sub">${L.desc}</div>
           </div>
-          <div class="layer-row__amt"><b>${won(lay[L.key])}</b><span>월 ${man(lay[L.key] / months)}</span></div>
+          <div class="layer-row__amt"><b>${won(lay[L.key])}</b><span>월 ${man(layAvg[L.key] / months)}</span></div>
         </div>`).join('')}
     </div>
     <div class="layer-insight">
@@ -122,7 +125,7 @@ export function homeView(app) {
           <i class="dot" style="background:${colorAt(i)}"></i>
           <div>
             <div class="legend__name">${esc(g.name)}</div>
-            <div class="legend__sub">${KRW.format(g.count)}건 · 월 ${man(g.total / months)}</div>
+            <div class="legend__sub">${KRW.format(g.count)}건 · 월 ${man((subAvgMap.get(g.name) || 0) / months)}</div>
           </div>
           <div class="legend__amt"><b>${won(g.total)}</b><span>${pct(s.total ? g.total / s.total : 0, 1)}</span></div>
         </div>`).join('')}
@@ -160,40 +163,67 @@ export function homeView(app) {
 }
 
 /**
- * 이번 달 지출 페이스 — 날짜가 얼마나 지났는지 vs 목표(내 목표 기준)를 얼마나 썼는지.
- * 당월이 고른 기간에 들어 있고 당월 기록이 있을 때만 보여 준다.
+ * 이번 달 경상 지출 페이스 — 목표(내 목표 기준)와 기준을 맞추기 위해 보험·비정기 지출을 빼고,
+ * 월초에 고정비가 몰려도 과도하게 튀지 않도록 고정비(실적·최근 평균 중 큰 값) + 변동비 일할 추산으로 계산한다.
  */
 function runRate(app, from, to) {
   const cur = openMonth();
   if (!from || !to || cur < from || cur > to) return '';
-  const spent = expensesOnly(app.rows)
-    .filter((r) => r.date.slice(0, 7) === cur)
-    .reduce((a, r) => a + r.amount, 0);
-  if (!spent) return '';
+  const curRows = expensesOnly(app.rows).filter((r) => r.date.slice(0, 7) === cur);
+  if (!curRows.length) return '';
+
+  let fixedSpent = 0;
+  let varSpent = 0;
+  let excludedSpent = 0;
+  for (const r of curRows) {
+    if (isBenchExcluded(r)) { excludedSpent += r.amount; continue; }
+    const layer = spendingLayer(r, app.threshold);
+    if (layer === 'irregular') { excludedSpent += r.amount; continue; }
+    if (layer === 'fixed') fixedSpent += r.amount;
+    else varSpent += r.amount;
+  }
+  const regularSpent = fixedSpent + varSpent;
+  if (!regularSpent && !excludedSpent) return '';
+
+  /* 최근 마감 3개월의 평균 고정비(보험 제외)로 월초 미청구 고정비까지 보수적으로 반영 */
+  const cb = closedBounds(app.rows);
+  let recentFixedAvg = 0;
+  if (cb.max && cb.max < cur) {
+    const fFrom = addMonths(cb.max, -2) < cb.min ? cb.min : addMonths(cb.max, -2);
+    const closedRecent = expensesOnly(filterRange(app.rows, fFrom, cb.max)).filter((r) => !isBenchExcluded(r));
+    const closedMonthCnt = new Set(closedRecent.map((r) => r.date.slice(0, 7))).size;
+    if (closedMonthCnt) {
+      const fSum = closedRecent.reduce((s, r) => (spendingLayer(r, app.threshold) === 'fixed' ? s + r.amount : s), 0);
+      recentFixedAvg = fSum / closedMonthCnt;
+    }
+  }
 
   const now = new Date();
   const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const dayPct = Math.min(1, now.getDate() / days);
+  const elapsed = Math.max(1, now.getDate());
+  const dayPct = Math.min(1, elapsed / days);
   const target = benchTotal('preschool', app.benchCustom);
-  const burnPct = target ? spent / target : 0;
-  const projected = now.getDate() ? Math.round((spent * days) / now.getDate()) : spent;
-  const ahead = burnPct > dayPct;
-  const label = ahead ? '목표보다 빠르게 쓰고 있어요' : '목표 범위 안에 있어요';
+  const burnPct = target ? regularSpent / target : 0;
+  const projectedFixed = Math.max(fixedSpent, recentFixedAvg);
+  const projectedVar = (varSpent * days) / elapsed;
+  const projected = Math.round(projectedFixed + projectedVar);
+  const ahead = target ? projected > target : false;
+  const label = ahead ? '목표 초과 예상' : '목표 범위 안에 있어요';
 
   return `
     <div class="pace">
       <div class="pace__head">
-        <b>이번 달 지출 페이스</b>
+        <b>이번 달 경상 지출 페이스</b>
         <span class="pace__tag ${ahead ? 'is-over' : 'is-ok'}">${label}</span>
       </div>
-      <div class="pace__bar" role="img" aria-label="이달 ${pct(dayPct, 0)} 지났고 목표의 ${pct(burnPct, 0)}를 썼어요">
+      <div class="pace__bar" role="img" aria-label="이달 ${pct(dayPct, 0)} 지났고 경상 목표의 ${pct(burnPct, 0)}를 썼어요">
         <span class="pace__fill ${ahead ? 'is-over' : ''}" style="width:${(Math.min(1, burnPct) * 100).toFixed(1)}%"></span>
         <span class="pace__mark" style="left:${(dayPct * 100).toFixed(1)}%"></span>
       </div>
       <div class="pace__scale">
         <span>날짜 ${pct(dayPct, 0)}</span>
-        <span>목표 소진 ${pct(burnPct, 0)}</span>
+        <span>경상 목표 소진 ${pct(burnPct, 0)}</span>
       </div>
-      <p class="pace__text">이달 ${pct(dayPct, 0)} 지났는데 목표의 ${pct(burnPct, 0)}를 썼어요. <b>예상 월말 지출 ${manWon(projected)}</b> <span>(목표 ${manWon(target)})</span></p>
+      <p class="pace__text">이달 ${pct(dayPct, 0)} 지났고 경상 생활비 <b>${manWon(regularSpent)}</b>을 썼어요. <b>예상 월말 ${manWon(projected)}</b> <span>(목표 ${manWon(target)}${excludedSpent ? ` · 보험·비정기 ${manWon(excludedSpent)} 제외` : ''})</span></p>
     </div>`;
 }
